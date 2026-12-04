@@ -1,4 +1,4 @@
-# VoiceActions-GHCP
+# voice-actions-ghcp
 
 Voice for GitHub Copilot CLI sessions in Supacode tabs on a Mac. Hold a button on an 8BitDo Zero 2 controller, speak, and the words go to the Copilot session in the tab in front as its prompt. When the turn ends, a short spoken summary says what happened and what you owe. The D-pad moves between tabs and says where it landed; other buttons answer permission requests, replay summaries and switch voices.
 
