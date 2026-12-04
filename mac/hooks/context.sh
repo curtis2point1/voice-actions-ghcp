@@ -75,8 +75,9 @@ fold_note() {
 # persona_note: with a persona that has a file, the persona answers Curtis's remarks (its summary or
 # its rewrite of the spoken block sees his prompt), so the agent is told to leave them to it. Since
 # 2026-11-25 (specs/persona-remarks-split.md, decision 1) that is everything in the take that isn't
-# about the work, named or not, so the user can talk to the persona without naming it; prompts/summary.md and
-# rewrite.md name the same categories, so the two models draw the same line. Anything that changes
+# about the work, named or not, so the user can talk to the persona without naming it;
+# prompts/summary-persona.md and rewrite.md name the same categories, so the two models draw the same
+# line. Anything that changes
 # what the agent should do stays the agent's, a personal remark with a work effect included, and so
 # does a request or question about the work said to the voice: Curtis names voices in work requests
 # ("switch to Siren"). When in doubt, the agent's. With a name (the ElevenLabs voice's,

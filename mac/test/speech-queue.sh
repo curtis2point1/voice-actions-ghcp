@@ -1737,16 +1737,17 @@ c_remarkssummary() {
   remarks_setup
   as_eleven stop_hook supa-t1 "Plain reply."
   finish
-  check "plum on ${V1}: summary.md, the shared speech guidance, the persona's file, then the name" \
-    [ "$(<$T/claude.system)" = "$(no_earlier $M/prompts/summary.md)"$'\n\n'"$(<$M:h/shared/prompts/speech.md)"$'\n\n'"Plum's rules."$'\n\n'"$NAME_LINE" ]
+  check "plum on ${V1}: summary.md, the shared speech guidance, the persona-only remark rule, the persona's file, then the name" \
+    [ "$(<$T/claude.system)" = "$(no_earlier $M/prompts/summary.md)"$'\n\n'"$(<$M:h/shared/prompts/speech.md)"$'\n\n'"$(<$M/prompts/summary-persona.md)"$'\n\n'"Plum's rules."$'\n\n'"$NAME_LINE" ]
   check "and the Stop line logs the name" stop_line "Rewritten." '.persona == "plum" and .name == "'${V1}'"'
   persona_setup standard
   print -r -- VA_ELEVEN_VOICE=${V1} >> $M/config.local.sh
   print -r -- '#!/bin/zsh -f' > $M/bin/va-tts-server
   as_eleven stop_hook supa-t1 "Plain reply."
   finish
-  check "standard: summary.md, then the shared speech guidance" \
+  check "standard: summary.md, then the shared speech guidance, with no remark rule" \
     [ "$(<$T/claude.system)" = "$(no_earlier $M/prompts/summary.md)"$'\n\n'"$(<$M:h/shared/prompts/speech.md)" ]
+  check "standard is neutral: nothing on banter or remarks (AO-99)" ! grep -qiE "banter|pleasantr|isn't about the work" $T/claude.system
   check "and no name logged" stop_line "Plain reply." '(has("name") | not) and (has("persona") | not) and (has("speech") | not)'
   rm -f $R/hooks.log; mv $M:h/shared/prompts/speech.md $T/speech.md
   as_eleven stop_hook supa-t1 "Plain reply."
@@ -1772,8 +1773,8 @@ c_plain() {
   remarks_setup   # plum, its file, VA_ELEVEN_VOICE=$V1 (the default), a stand-in va-tts-server
   as_kokoro stop_hook supa-t1 "Plain reply."
   finish
-  check "kokoro, a persona: summary.md, the shared guidance, the persona's file, then the plain file, no name line" \
-    [ "$(<$T/claude.system)" = "$(no_earlier $M/prompts/summary.md)"$'\n\n'"$(<$M:h/shared/prompts/speech.md)"$'\n\n'"Plum's rules."$'\n\n'"$plain" ]
+  check "kokoro, a persona: summary.md, the shared guidance, the remark rule, the persona's file, then the plain file, no name line" \
+    [ "$(<$T/claude.system)" = "$(no_earlier $M/prompts/summary.md)"$'\n\n'"$(<$M:h/shared/prompts/speech.md)"$'\n\n'"$(<$M/prompts/summary-persona.md)"$'\n\n'"Plum's rules."$'\n\n'"$plain" ]
   check "and the Stop line logs the persona and the plain file, no name" \
     stop_line "Rewritten." '.persona == "plum" and .plain == "speech-plain.md" and (has("name") | not)'
   rm -f $R/hooks.log; mv $M/prompts/speech-plain.md $T/speech-plain.md
@@ -1781,7 +1782,7 @@ c_plain() {
   finish
   mv $T/speech-plain.md $M/prompts/speech-plain.md
   check "with no plain file: left out" \
-    [ "$(<$T/claude.system)" = "$(no_earlier $M/prompts/summary.md)"$'\n\n'"$(<$M:h/shared/prompts/speech.md)"$'\n\n'"Plum's rules." ]
+    [ "$(<$T/claude.system)" = "$(no_earlier $M/prompts/summary.md)"$'\n\n'"$(<$M:h/shared/prompts/speech.md)"$'\n\n'"$(<$M/prompts/summary-persona.md)"$'\n\n'"Plum's rules." ]
   check "and the Stop line says it is missing" stop_line "Rewritten." '.plain == "speech-plain.md (no file)"'
   rm -f $R/hooks.log
   as_eleven stop_hook supa-t1 "Plain reply."

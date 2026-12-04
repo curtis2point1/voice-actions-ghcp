@@ -60,7 +60,7 @@ If either is blocked, stop: nothing else is worth installing until that is allow
 The repo is public on GitHub, so any account, or none, can clone it over HTTPS:
 
 ```sh
-git clone https://github.com/curtis2point1/VoiceActions-GHCP.git <folder>
+git clone https://github.com/curtis2point1/voice-actions-ghcp.git <folder>
 ```
 
 Any folder works: `config.sh` takes its paths from its own location. Make a full clone, never a sparse one: the guided mode reads `mac/ops-voice/` and the root `CLAUDE.md`. Nothing is committed or pushed from the clone; it only pulls, which is all `va-update` needs.

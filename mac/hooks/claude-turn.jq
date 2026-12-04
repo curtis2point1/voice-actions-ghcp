@@ -8,7 +8,7 @@
 # yet. It prints each prompt as "Prompt: ..." and, when that part had a reply of its own,
 # "Reply: ..." after it, in order (prompts/summary.md says how to summarize that). The prompt is
 # there with one prompt too (Curtis, 2026-11-13), so the summary can follow what it asks for (more
-# detail, a form for the answer) and answer a remark the reply passed over. A prompt is cut at 2000
+# detail, a form for the answer) and, with a persona, answer a remark the reply passed over. A prompt is cut at 2000
 # characters: a spoken one is shorter, a pasted one can be much longer. No transcript, or no prompt in
 # it: last_assistant_message alone, with no labels.
 def prompt_entry:

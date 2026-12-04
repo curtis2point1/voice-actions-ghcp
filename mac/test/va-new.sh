@@ -181,7 +181,9 @@ check "with VA_AGENT_ARGS: the arguments" "$(args)" \
 rm -f $M/config.local.sh $T/focused
 
 # Start's "open chat": the tab runs the copy's own bin/va-chat (a stub here, recording where it ran),
-# in front, in the worktree Y's tab would open in, with the same empty mark.
+# in front, in the worktree Y's tab would open in, with the same empty mark. The real one, where this
+# copy has it, is kept as va-chat-real, for its marker's title (below).
+[[ -f $M/bin/va-chat ]] && cp $M/bin/va-chat $M/bin/va-chat-real
 print -r -- "#!/bin/zsh -f
 print -r -- \$PWD \$# \"title=\$VA_CHAT_TITLE\" > $T/chat.ran" > $M/bin/va-chat
 chmod +x $M/bin/va-chat
@@ -257,8 +259,28 @@ check "--background alone: no tab" "$(args)" ""
 run --talk --background; check "--background with --talk: exit" $? 2
 run --chat --background --worktree $ID1; check "--background with --worktree: exit" $? 2
 check "--background with --worktree: no tab" "$(args)" ""
-# The real va-chat's marker and control socket aren't checked here: the Mac chat (bin/va-chat and its
-# android/mac-chat build) isn't part of this repo.
+# The real va-chat writes the title into its marker, quotes and backslashes escaped, and an empty
+# one when run by hand with none. Skipped in a copy of mac/ without the Mac chat (no bin/va-chat).
+if [[ -f $M/bin/va-chat-real ]]; then
+  markers_seen() {  # markers_seen <title or nothing>: the marker the real va-chat wrote, read as the listener would
+    rm -f $T/marker.seen
+    if (( $# )); then VA_CHAT_TITLE=$1 ZMX_SESSION=supa-t JAVA_HOME=/x zsh -f $M/bin/va-chat-real < /dev/null
+    else ZMX_SESSION=supa-t JAVA_HOME=/x zsh -f $M/bin/va-chat-real < /dev/null; fi
+    jq -r '"\(.zmx)|\(.title)"' $T/marker.seen 2>/dev/null
+  }
+  check "va-chat's marker holds the title" "$(markers_seen "chat other repo")" "supa-t|chat other repo"
+  check "va-chat's marker: quotes and a backslash" "$(markers_seen 'chat "a\b"')" 'supa-t|chat "a\b"'
+  check "va-chat's marker with none: an empty title" "$(markers_seen)" "supa-t|"
+  check "va-chat's marker removed at its exit" "$(print $R/chat/*.json(N))" ""
+  # The control socket: its absolute path in the marker's sock, beside the marker as <pid>.sock, and
+  # given to the chat as VA_CHAT_CONTROL_SOCK; the file there removed at exit.
+  markers_seen "chat other repo" > /dev/null
+  sock=$(jq -r .sock $T/marker.seen 2>/dev/null)
+  pid=$(jq -r .pid $T/marker.seen 2>/dev/null)
+  check "va-chat's marker names the socket beside it" "$sock" "$R/chat/$pid.sock"
+  check "the chat is given the same path" "$(<$T/sock.env)" "$sock"
+  check "the socket's file removed at its exit" "$(print $R/chat/*.sock(N))" ""
+fi
 run --chat --prompt-file $P; check "--chat with a prompt file: exit" $? 2
 check "--chat with a prompt file: no tab" "$(args)" ""
 rm -f $T/focused

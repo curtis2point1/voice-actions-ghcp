@@ -6,7 +6,7 @@ These need a person, the controller and headphones. This file holds the checks o
 
 Added with this repo's first commit, for a Mac's move from an older clone (`ONBOARDING.md` step 0, "Moving from an older clone"). None is a blocker unless Curtis says so; each is left for use.
 
-- [ ] **GH1. The clone.** `git clone https://github.com/curtis2point1/VoiceActions-GHCP.git <folder>` works with no GitHub login, and `git -C <folder> ls-remote origin main` shows the pushed commit.
+- [ ] **GH1. The clone.** `git clone https://github.com/curtis2point1/voice-actions-ghcp.git <folder>` works with no GitHub login, and `git -C <folder> ls-remote origin main` shows the pushed commit.
 - [ ] **GH2. The settings carried over.** The old clone's `mac/config.local.sh` copied into the new clone; `mac/bin/va-check`'s first line says `agent copilot, engine kokoro` (or the Mac's own engine), and a persona the old clone's `mac/personas/local/` held is copied too, if still wanted (this repo ships only `standard`).
 - [ ] **GH3. Build and test there.** `mac/bin/build` and `mac/bin/test` pass in the new clone, after `<old clone>/mac/bin/va-stop`.
 - [ ] **GH4. The hooks point at the new clone.** After `mac/bin/va-hooks copilot > ~/.copilot/hooks/voice.json` and a Copilot restart, every command in `~/.copilot/hooks/voice.json` names the new clone's path, and a spoken prompt's summary is heard. Log side: the turn's lines in the new clone's `mac/run/hooks.log`, none in the old clone's.
@@ -14,7 +14,7 @@ Added with this repo's first commit, for a Mac's move from an older clone (`ONBO
 - [ ] **GH6. `va-update` after the move.** `mac/bin/va-update` in the new clone names the install of GH5 as the last one and refuses nothing. Before GH5 it refuses, saying the Copilot home's install commit names a commit this clone lacks: that is expected.
 - [ ] **GH7. The shell line and a new tab.** Step 10's shell line names the new clone; after `mac/bin/va-stop`, a new Supacode tab starts the listener from the new clone (`ps` shows its `mac/build/release/va-listen`), and `mac/bin/va-check` there prints "Nothing missing." (or only the notes it doesn't count).
 - [ ] **GH8. The visual window and the watchdog.** `mac/bin/va-visual-server open` shows the window from the new clone, and the stall watchdog runs from the new clone (`mac/run/watchdog.pid` in the new clone names a live process).
-- [ ] **GH9. A remark answered.** With `standard`, a pleasantry or a remark about your day in a spoken prompt gets a sentence back before the update, and the update itself is unchanged. Check by ear.
+- [ ] **GH9. A remark answered.** With a persona that has a file in `mac/personas/local/`, a pleasantry or a remark about your day in a spoken prompt gets a sentence back before the update, and the update itself is unchanged; with `standard`, which is neutral, it gets none. Check by ear.
 - [ ] **GH10. The old clone retired.** Once GH1 to GH8 pass, the old clone can be deleted, with nothing in `~/.copilot` or the shell setup still naming it (`grep -rn '<old clone>' ~/.copilot/hooks ~/.zshrc`).
 
 ## Copilot CLI

@@ -187,7 +187,9 @@ call_result() {
 # The summary's instructions: the summary prompt, then the spoken-reply guidance the phone shares
 # (config.sh, VA_SPEECH; specs/shared-speech-guidance.md), for every persona, then the persona's
 # (config.sh, VA_PERSONA) unless it is standard, from personas/local/ or personas/ (config.sh,
-# va_persona_file). A missing shared file or a persona with no file is left out, and the log says
+# va_persona_file), with the persona-only remark rule (prompts/summary-persona.md) just before the
+# persona's file, so standard's summary has no rule on banter or remarks (Curtis, 2026-12-04, AO-99).
+# A missing shared file or a persona with no file is left out, and the log says
 # so. A persona with a name (the ElevenLabs voice's, va_persona_name;
 # specs/archive/mac-persona-remarks.md) is told it after its file, in the summary's and the
 # rewrite's instructions, so a sentence that speaks to it by name is its to answer.
@@ -209,7 +211,7 @@ if [[ -z $talk ]]; then
     if pfile=$(va_persona_file $VA_PERSONA); then
       persona=$(<$pfile) pname=$(va_persona_name)
       [[ -n $pname ]] && persona+=$'\n\n'"Your name is $pname. A sentence in the prompt that speaks to $pname by name is said to you."
-      instructions+=$'\n\n'$persona; plog+=(persona $VA_PERSONA ${pname:+name} ${pname:+$pname})
+      instructions+=$'\n\n'$(<$VA_MAC/prompts/summary-persona.md)$'\n\n'$persona; plog+=(persona $VA_PERSONA ${pname:+name} ${pname:+$pname})
     else
       plog+=(persona "$VA_PERSONA (no file)")
     fi
