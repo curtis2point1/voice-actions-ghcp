@@ -1,0 +1,71 @@
+#!/bin/zsh
+# va-visual-server start|stop|status|open
+# The visual summary's server (visual/server.py, specs/archive/mac-visual-summary.md) on 127.0.0.1, run on
+# macOS's own Python (/usr/bin/python3 -I) for this checkout's run folder, logging to
+# run/visual-server.log. Run it from the main checkout: a worktree's would serve its own run/.
+# start: unless the port in run/visual/server.port answers /health, launches it detached (setsid, as
+# va-tts-server does) on $VA_VISUAL_PORT (config.sh) and waits up to 10 s for that file and /health.
+# Prints "running" or "started"; exits 1 with the log's last lines if it doesn't come up (a port
+# already taken, such as by another checkout's server, ends it at once). The server gets VA_AGENT and
+# VA_CONTEXT_WARN's sizes (as VA_VISUAL_CONTEXT_MARKS) at its start, for the tab sidebar, and
+# VA_VISUAL_TAILNET_PORT and VA_VISUAL_TAILNET_LISTEN, for the phone's own listener
+# (specs/mac-visual-mobile.md).
+# stop: sends it SIGTERM (it removes its port file); prints "stopped".
+# status: prints "running" (it answers) or "stopped", and exits 0 or 1.
+# open: opens http://127.0.0.1:$VA_VISUAL_PORT/ as its own Chrome window, or with open(1) without Chrome.
+source ${0:A:h}/../config.sh
+zmodload zsh/zselect
+server=$VA_MAC/visual/server.py
+portfile=$VA_RUN/visual/server.port
+log=$VA_RUN/visual-server.log
+# Its process, matched on the script's path and this run folder in its command line.
+pids() { pgrep -f "$server $VA_RUN " }
+answers() {
+  local port
+  [[ -r $portfile ]] && port=$(<$portfile) && [[ $port == <-> ]] &&
+    curl -s -m 1 -o /dev/null --fail -A va-visual-server http://127.0.0.1:$port/health
+}
+# Its process is up: the one start launched, by its PID (pgrep misses a launch for a moment, before
+# the fork has exec'd perl, as va-tts-server found), or any pids finds.
+launched=
+alive() { [[ -n $launched ]] && kill -0 $launched 2>/dev/null || pids >/dev/null }
+
+case ${1-} in
+  start)
+    answers && { print running; exit 0 }
+    if ! pids >/dev/null; then
+      mkdir -p $VA_RUN/visual
+      rm -f -- $portfile   # one left by a server that died: nothing answers on it
+      # The agent and VA_CONTEXT_WARN's sizes, for the sidebar (specs/archive/mac-tab-sidebar.md): read once,
+      # at the start, so a switch of VA_AGENT needs a stop and a start.
+      VA_AGENT=$VA_AGENT VA_VISUAL_CONTEXT_MARKS="${VA_CONTEXT_WARN[*]}" VA_VISUAL_TAILNET_PORT=$VA_VISUAL_TAILNET_PORT \
+        VA_VISUAL_TAILNET_LISTEN=$VA_VISUAL_TAILNET_LISTEN \
+        perl -MPOSIX -e 'setsid(); exec @ARGV' /usr/bin/python3 -I $server $VA_RUN $VA_VISUAL_PORT \
+        >> $log 2>&1 < /dev/null &!
+      launched=$!
+    fi
+    repeat 100; do
+      answers && { print started; exit 0 }
+      alive || break
+      zselect -t 10
+    done
+    print -u2 "va-visual-server: didn't start; the end of $log:"
+    tail -n 5 $log >&2
+    exit 1 ;;
+  stop)
+    if pids >/dev/null; then
+      pkill -TERM -f "$server $VA_RUN "
+      repeat 50; do pids >/dev/null || break; zselect -t 10; done
+    fi
+    print stopped ;;
+  status)
+    if answers; then print running
+    else print stopped; exit 1
+    fi ;;
+  open)
+    url=http://127.0.0.1:$VA_VISUAL_PORT/
+    if [[ -d "/Applications/Google Chrome.app" ]]; then open -na "Google Chrome" --args --new-window --app=$url
+    else open $url
+    fi ;;
+  *) print -u2 "usage: va-visual-server start|stop|status|open"; exit 64 ;;
+esac

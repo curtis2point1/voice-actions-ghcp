@@ -1,0 +1,3 @@
+Here is the routing decision:
+{"action": "command", "targets": [], "command": "/model gpt-6.1-terra", "name": ""}
+That switches the model.

@@ -1,0 +1,38 @@
+#!/bin/zsh
+# va-persona [current|list|<name>]: the spoken summaries' persona (VA_PERSONA in config.sh). A name is
+# written to config.local.sh as the agent in use's VA_PERSONA (config.sh's va_set_agent), which the Stop
+# hook reads at every summary, so it applies at the next one with no restart and only in this agent's
+# mode, with its voice (specs/archive/mac-agent-switch.md, decision 8). current (the default) prints the persona as config.sh resolves it; list prints
+# standard, then each file in personas/, then each in personas/local/ (this machine's own, not in git),
+# by name, one per line, a name in both once. The listener's Select tap reads both to pick the next
+# one. A name is letters, digits, - and _ only, since it is written unquoted into a file every script
+# sources: a file named otherwise isn't listed or taken. After writing the name, it loads the persona's
+# voice (VA_PERSONA_VOICES in config.sh, or this machine's kept one in config.local.sh) with
+# bin/va-favorite, unless that voice is already in use; a persona with none keeps the voice in use. On
+# a Mac with no ElevenLabs key (va_eleven_key), an ElevenLabs voice (a name in VA_ELEVEN_VOICES; a
+# Kokoro name, say and kokoro need no key) can't play, so Kokoro is loaded in its place, and the same
+# for an Inworld voice (VA_INWORLD_VOICES) with no Inworld key (va_inworld_key): with bin/va-engine alone: nothing is kept for the persona, so its voice comes back once a
+# key is added. A voice that fails to load is logged and leaves the exit as it is, so the listener
+# still says the persona's name. Exits 64 for a name it won't take, and 1 when config.local.sh can't
+# be written.
+source ${0:A:h}/../config.sh
+case ${1:-current} in
+  current) print -r -- $VA_PERSONA ;;
+  list)
+    names=($VA_MAC/personas/*.md(N:t:r) $VA_MAC/personas/local/*.md(N:t:r))
+    print -rl -- standard ${(u)${(M)names:#[[:alnum:]_-]##}} ;;
+  *)
+    if [[ $1 != [[:alnum:]_-]## ]] || { [[ $1 != standard ]] && ! va_persona_file $1 > /dev/null }; then
+      print -u2 "va-persona: no persona $1 (no personas/local/$1.md or personas/$1.md, or not a plain name)"; exit 64
+    fi
+    va_set_agent VA_PERSONA $1 || { print -u2 "va-persona: couldn't write config.local.sh"; exit 1 }
+    voice=${VA_PERSONA_VOICES[$1]-} as=
+    if [[ -n $voice ]] && (( ${+VA_ELEVEN_VOICES[$voice]} )) && ! va_eleven_key; then as=kokoro; fi
+    if [[ -n $voice ]] && (( ${+VA_INWORLD_VOICES[$voice]} )) && ! va_inworld_key; then as=kokoro; fi
+    if [[ -n $voice && ${as:-$voice} != $($VA_MAC/bin/va-favorite current) ]]; then
+      if [[ -n $as ]]; then $VA_MAC/bin/va-engine kokoro > /dev/null; else $VA_MAC/bin/va-favorite $voice > /dev/null; fi ||
+        { print -u2 "va-persona: couldn't load the voice ${as:-$voice}"; voice="$voice failed" }
+    fi
+    print -r -- "$(date +%H:%M:%S) va-persona $1 voice=${voice:-none}${as:+ as $as}" >> $VA_RUN/delivery.log
+    print -r -- "persona $1" ;;
+esac

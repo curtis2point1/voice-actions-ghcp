@@ -1,0 +1,31 @@
+#!/bin/zsh
+# va-engine [eleven|inworld|kokoro|say|status|current]: the voice every speech uses, summaries and short speech alike.
+# A choice is written to config.local.sh as the agent in use's VA_VOICE_DEFAULT (VA_VOICE_DEFAULT_CLAUDE
+# or VA_VOICE_DEFAULT_COPILOT, config.sh's va_set_agent), which config.sh reads at every speech, so it
+# applies at the next one with no restart and only in this agent's mode (specs/archive/mac-agent-switch.md,
+# decision 8). kokoro starts the Kokoro server (bin/va-tts-server) and waits until it is warm; eleven,
+# inworld (Inworld TTS-2 in VA_INWORLD_VOICE, specs/inworld-fallback.md step 13) and say stop it, except
+# while the ElevenLabs trouble window is open (AO-33, config.sh's va_eleven_trouble), when they leave it
+# running. With eleven or inworld, va-speak starts it again when the engine fails, for its fallback.
+# status (the default) prints the agent, the engine for summaries and for short speech, and the
+# server's state. current prints only the summary engine, as config.sh resolves it.
+# Exits 1 when kokoro's server didn't start; the engine stays kokoro, so speech falls back to say
+# and va-speak tries to start the server again.
+source ${0:A:h}/../config.sh
+rc=0
+case ${1:-status} in
+  eleven|inworld|kokoro|say)
+    va_set_agent VA_VOICE_DEFAULT $1 || { print -u2 "va-engine: couldn't write config.local.sh"; exit 1 }
+    if [[ $1 == kokoro ]]; then server=$($VA_MAC/bin/va-tts-server start) || { server="didn't start"; rc=1 }
+    elif va_eleven_trouble; then server="kept for the ElevenLabs trouble window"   # its items are Kokoro's (AO-33)
+    else server=$($VA_MAC/bin/va-tts-server stop)
+    fi
+    print -r -- "$(date +%H:%M:%S) va-engine $1 agent=$VA_AGENT server=$server" >> $VA_RUN/delivery.log
+    print -r -- "engine $1, kokoro server $server" ;;
+  status)
+    print -r -- "$VA_AGENT: summary $VA_VOICE_SUMMARY, short $VA_VOICE_SHORT, kokoro server $($VA_MAC/bin/va-tts-server status)" ;;
+  current)
+    print -r -- $VA_VOICE_SUMMARY ;;
+  *) print -u2 "usage: va-engine eleven|inworld|kokoro|say|status|current"; exit 64 ;;
+esac
+exit $rc

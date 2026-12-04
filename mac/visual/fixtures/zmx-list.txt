@@ -1,0 +1,4 @@
+  name=supa-fx-a1	pid=900201	clients=1	created=1794700000	cwd=kitty-shell-cwd://mac/Users/alex/dev/garden-app	cmd=/usr/bin/login -flp alex /bin/bash --noprofile --norc -c 'exec -l /bin/zsh'
+→ name=supa-fx-a2	pid=900202	clients=1	created=1794700000	cwd=kitty-shell-cwd://mac/Users/alex/dev/garden-app	cmd=/usr/bin/login -flp alex /bin/bash --noprofile --norc -c 'exec -l /bin/zsh'
+  name=supa-fx-a3	pid=900203	clients=1	created=1794700000	cwd=kitty-shell-cwd://mac/Users/alex/dev/garden-app	cmd=/usr/bin/login -flp alex /bin/bash --noprofile --norc -c 'exec -l /bin/zsh'
+  name=supa-fx-b1	pid=900204	clients=1	created=1794700000	cwd=kitty-shell-cwd://mac/Users/alex/dev/Bird-log	cmd=/usr/bin/login -flp alex /bin/bash --noprofile --norc -c 'exec -l /bin/zsh'

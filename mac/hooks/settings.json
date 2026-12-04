@@ -1,0 +1,23 @@
+{
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [ { "type": "command", "command": "/Users/user/dev/personal/voice-actions/mac/hooks/session-start.sh", "timeout": 5 } ] }
+    ],
+    "UserPromptSubmit": [
+      { "hooks": [ { "type": "command", "command": "/Users/user/dev/personal/voice-actions/mac/hooks/prompt.sh", "timeout": 5 } ] }
+    ],
+    "Stop": [
+      { "hooks": [ { "type": "command", "command": "/Users/user/dev/personal/voice-actions/mac/hooks/stop.sh", "async": true } ] },
+      { "hooks": [ { "type": "command", "command": "/Users/user/dev/personal/voice-actions/mac/hooks/handoff.sh", "timeout": 10 } ] }
+    ],
+    "SessionEnd": [
+      { "hooks": [ { "type": "command", "command": "/Users/user/dev/personal/voice-actions/mac/hooks/session-end.sh", "timeout": 5 } ] }
+    ],
+    "PermissionRequest": [
+      { "hooks": [ { "type": "command", "command": "/Users/user/dev/personal/voice-actions/mac/hooks/permission.sh", "timeout": 3600 } ] }
+    ],
+    "PreToolUse": [
+      { "matcher": "AskUserQuestion", "hooks": [ { "type": "command", "command": "/Users/user/dev/personal/voice-actions/mac/hooks/pretool.sh", "timeout": 5 } ] }
+    ]
+  }
+}

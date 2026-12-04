@@ -1,0 +1,4 @@
+{"id": "msg_fixture", "type": "message", "role": "assistant", "model": "claude-opus-5-5",
+ "content": [{"type": "text", "text": "{\"action\":\"go_to_tab\",\"targets\":[\"t1\",\"t2\"],\"command\":\"\",\"name\":\"\"}"}],
+ "stop_reason": "end_turn",
+ "usage": {"input_tokens": 1016, "output_tokens": 34, "speed": "fast"}}

@@ -1,0 +1,45 @@
+{
+  "body": "Adds a reply cache so a replay never calls the engine again.\n\nThe cache keys on voice, model and text; a cut-off download is never saved.",
+  "comments": [
+    {
+      "author": {"login": "example-reviewer"},
+      "authorAssociation": "OWNER",
+      "body": "Should a stopped stream be kept? I'd say no: it would replay a cut-off line.",
+      "createdAt": "2026-11-21T11:00:00Z",
+      "id": "IC_example1",
+      "includesCreatedEdit": false,
+      "isMinimized": false,
+      "minimizedReason": "",
+      "reactionGroups": [],
+      "url": "https://github.com/example-owner/example-repo/pull/12#issuecomment-1",
+      "viewerDidAuthor": false
+    }
+  ],
+  "commits": [
+    {
+      "authoredDate": "2026-11-21T10:30:00Z",
+      "authors": [{"email": "author@example.invalid", "id": "", "login": "", "name": "Example Author"}],
+      "committedDate": "2026-11-21T10:30:00Z",
+      "messageBody": "",
+      "messageHeadline": "Add the reply cache",
+      "oid": "{{branch12}}"
+    }
+  ],
+  "mergeCommit": {"oid": "{{merge12}}"},
+  "mergedAt": "2026-11-21T12:00:00Z",
+  "number": 12,
+  "reviews": [
+    {
+      "author": {"login": "example-reviewer"},
+      "authorAssociation": "OWNER",
+      "body": "Agreed on dropping cut-off downloads.",
+      "id": "PRR_example1",
+      "includesCreatedEdit": false,
+      "reactionGroups": [],
+      "state": "APPROVED",
+      "submittedAt": "2026-11-21T11:30:00Z"
+    }
+  ],
+  "title": "Reply cache for replays",
+  "url": "https://github.com/example-owner/example-repo/pull/12"
+}

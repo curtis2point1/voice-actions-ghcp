@@ -1,0 +1,118 @@
+#!/usr/bin/python3 -I
+# va-inworld-pcm <work dir> <start epoch> [<output file>]
+# Not a command: va-speak's decoder for Inworld's stream (specs/inworld-fallback.md). Reads the
+# NDJSON stream on stdin, one {"result":{"audioContent":"<base64>",...}} object a line, and writes
+# each line's audio, decoded on its own, as raw PCM to the output file or stdout. A last line with
+# no newline counts; a line with empty audio (timestamps only) writes nothing.
+# Into <work dir>, for va-speak:
+#   inworld.first  seconds from <start epoch> to the first PCM written, at that write;
+#   inworld.bytes  the PCM bytes written, at the end;
+#   inworld.chars  usage.processedCharactersCount, from the line that has it;
+#   inworld.error    why the stream failed: an {"error":{"message":...}} line's message, or a fixed
+#                    phrase for a line it couldn't read;
+#   inworld.message  that message alone, when the error was Inworld's JSON error line.
+# Never a raw body: a 4xx's plain text (a 429's "Rate limit exceeded.") or anything else that isn't
+# Inworld's JSON error stays out of the logs, since it could echo what was sent.
+# Exits 0, also when an error line comes after audio (the audio already played is kept), and 3
+# when one comes before any audio; va-speak falls back when no PCM came. Malformed input (bad
+# base64, a result that isn't an object) is such an error, never a traceback.
+import base64, json, os, sys, time
+
+work, start = sys.argv[1], float(sys.argv[2])
+out = open(sys.argv[3], 'ab') if len(sys.argv) > 3 else sys.stdout.buffer
+written = 0
+error = None     # why it failed, for inworld.error
+message = None   # Inworld's own JSON error message, for inworld.message
+
+
+def note(name, value):
+    """A file for va-speak, by a rename. Nothing when the work folder is gone (va-speak's EXIT trap
+    removes it, a barge-in among them)."""
+    tmp = os.path.join(work, name + '.tmp')
+    try:
+        with open(tmp, 'w') as f:
+            f.write(str(value))
+        os.replace(tmp, os.path.join(work, name))
+    except OSError:
+        pass
+
+
+def audio_of(raw):
+    """A line's PCM (b'' for none), or None for an error line, with `error` set."""
+    global error, message
+    try:
+        obj = json.loads(raw)
+    except ValueError:
+        error = error or 'a line that is not JSON'
+        return None
+    if not isinstance(obj, dict):
+        error = error or 'a line that is not an object'
+        return None
+    if 'error' in obj:
+        e = obj['error']
+        said = e.get('message') if isinstance(e, dict) else None
+        if isinstance(said, str) and said and not error:
+            message = said[:200]
+        error = error or message or 'an error line'
+        return None
+    result = obj.get('result') or {}
+    if not isinstance(result, dict):
+        error = error or 'a result that is not an object'
+        return None
+    usage = result.get('usage') or {}
+    if isinstance(usage, dict) and usage.get('processedCharactersCount') is not None:
+        try:
+            note('inworld.chars', int(usage['processedCharactersCount']))
+        except (TypeError, ValueError):
+            pass
+    audio = result.get('audioContent') or ''
+    if not isinstance(audio, str):
+        error = error or 'audio that is not text'
+        return None
+    try:
+        return base64.b64decode(audio)
+    except ValueError:   # binascii.Error: bad padding
+        error = error or 'audio that is not base64'
+        return None
+
+
+def line(raw):
+    global written, error
+    raw = raw.strip()
+    if not raw:
+        return
+    try:
+        pcm = audio_of(raw)
+    except Exception:   # anything else malformed: a failure with a reason, not a traceback
+        error = error or 'a line it could not read'
+        pcm = None
+    if not pcm or error:
+        return
+    out.write(pcm)
+    out.flush()
+    if not written:
+        note('inworld.first', '%.6f' % (time.time() - start))
+    written += len(pcm)
+
+
+buf = b''
+try:
+    while True:
+        chunk = os.read(0, 65536)
+        if not chunk:
+            break
+        buf += chunk
+        while b'\n' in buf:
+            raw, buf = buf.split(b'\n', 1)
+            line(raw)
+    line(buf)
+except BrokenPipeError:
+    # The player is gone (a barge-in): nothing more to write, and no flush at exit.
+    os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+finally:
+    note('inworld.bytes', written)
+    if error:
+        note('inworld.error', error)
+    if message:
+        note('inworld.message', message)
+sys.exit(3 if error and not written else 0)

@@ -1,0 +1,1 @@
+{"sessionId":"d4e95948-7b4e-48eb-b56b-362911bf9f48","cwd":"/private/tmp/va78-probe/va78probe","toolCallId":"custom_call_Oynf6HUkz0x3aom5LGIc8wsX","toolName":"apply_patch","toolArgs":"*** Begin Patch\n*** Add File: /tmp/va78-probe/guarded/new.txt\n+alpha one\n*** End Patch\n"}

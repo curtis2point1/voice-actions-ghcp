@@ -1,0 +1,24 @@
+#!/bin/zsh -f
+# va-shell-start: start the listener from a new Supacode tab's shell on a Copilot Mac, before any
+# prompt (specs/archive/copilot-voice-parity.md, decision D). Copilot has no hook at launch: its sessionStart
+# comes with the first prompt, so without this, after a login or a listener stop, Y and the
+# controller are dead until a prompt is typed in a Copilot tab. On Claude Code the hooks start the
+# listener at every session's start (hooks/session-start.sh), so this does nothing there.
+# Run from the end of the interactive shell's setup, after anything that sets PATH (the listener keeps
+# the shell's environment as it is there), with one fixed line (ONBOARDING.md, step 10):
+#   if [[ -n ${ZMX_SESSION-} && -t 0 ]]; then <the clone>/mac/bin/va-shell-start; fi
+# It does nothing, at once and printing nothing, unless all of these hold:
+#   - ZMX_SESSION is set: a Supacode tab;
+#   - stdin and stdout are terminals: the tab's own shell, never another interactive zsh in it, such
+#     as va-check's `zsh -ic "whence …" </dev/null`, which must never start the listener;
+#   - it is not a background or detached session (CLAUDE_JOB_DIR, COPILOT_DETACHED_SESSION=1,
+#     VA_SUMMARY), as hooks/session-start.sh checks;
+#   - VA_AGENT is copilot after config.sh.
+# Then va-start runs in its own session, off the shell's terminal, and this returns at once, so the
+# tab's prompt shows with no delay. A stopped listener comes back at the next tab opened.
+[[ -n ${ZMX_SESSION-} && -t 0 && -t 1 ]] || exit 0
+[[ -z ${CLAUDE_JOB_DIR-} && ${COPILOT_DETACHED_SESSION-} != 1 && -z ${VA_SUMMARY-} ]] || exit 0
+source ${0:A:h}/../config.sh 2>/dev/null
+[[ $VA_AGENT == copilot ]] || exit 0
+perl -MPOSIX -e 'setsid(); exec @ARGV' $VA_MAC/bin/va-start </dev/null >/dev/null 2>&1 &!
+exit 0

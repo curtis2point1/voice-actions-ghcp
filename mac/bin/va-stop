@@ -1,0 +1,43 @@
+#!/bin/zsh
+# Stop the listener (before a rebuild): the keep-alive loop first, so a listener between a crash and its
+# restart isn't started again, then the listener. Each is found by its whole command line, exactly as
+# va-start runs it, and killed by pid: never `pkill -f`, which matches any process whose command line
+# merely mentions the name, such as a session whose prompt names bin/va-keep (VA-84). Only the listener
+# itself, with no arguments: every Stop hook runs `va-listen --suggestion` for a moment. The Copilot
+# stall watchdog too (below), which va-start starts with them.
+# Prints "stopped" or "not running"; exits 1 if any is still running 2 s later.
+source ${0:A:h}/../config.sh
+keep="/bin/zsh $VA_MAC/bin/va-keep" listener=$VA_MAC/build/release/va-listen
+
+pids() {  # pids <command line>: every process whose command line is exactly that
+  local pid args
+  ps -axww -o pid=,args= | while read -r pid args; do
+    [[ $args == "$1" ]] && print -r -- $pid
+  done
+}
+
+# The Copilot stall watchdog (bin/va-watchdog), stopped with them so an update brings in its new code:
+# the pid in run/watchdog.pid, while that process's command line ends with " -I <its path>".
+# /usr/bin/python3 shows in ps as the framework's Python, a path that differs between Command Line
+# Tools and Xcode, so neither an exact command line nor a python* name finds it.
+watchdog() {
+  local pid
+  [[ -r $VA_RUN/watchdog.pid ]] && pid=$(<$VA_RUN/watchdog.pid) 2>/dev/null
+  [[ $pid == <-> ]] && [[ $(ps -o args= -p $pid 2>/dev/null) == *" -I $VA_MAC/bin/va-watchdog" ]] && print -r -- $pid
+}
+
+found=0
+for line in $keep $listener; do
+  for pid in $(pids $line); do kill $pid 2>/dev/null && found=1; done
+done
+for pid in $(watchdog); do kill $pid 2>/dev/null && found=1; done
+# Desk chat mode's run file (specs/desk-chat-mode.md, decision 4), running or not, so a stopped
+# listener never leaves the chat's replies speaking at once nor the agent tabs waiting.
+rm -f $VA_RUN/desk-mode
+(( found )) || { print "not running"; exit 0 }
+for i in {1..20}; do
+  [[ -z $(pids $keep; pids $listener; watchdog) ]] && { print stopped; exit 0 }
+  sleep 0.1
+done
+print -u2 "va-stop: still running: $(pids $keep; pids $listener; watchdog)"
+exit 1

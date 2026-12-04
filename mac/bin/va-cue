@@ -1,0 +1,18 @@
+#!/bin/zsh
+# va-cue <name>: one of the hooks' tones: `waiting` (hooks/stop.sh: a summary ready in a tab in the
+# background) or `request` (hooks/permission.sh: a permission request there). At the desk it plays
+# VA_WAITING_SOUND with afplay, as both hooks did before. In Mac mode (while run/remote/active exists,
+# written by the bridge: specs/archive/mac-bridge.md, Decision 21) it POSTs {cue} to the bridge's /remote/cue
+# on 127.0.0.1:8787 instead, for the phone to play its own tone (Decision 27), and plays it here when
+# that POST fails (curl --fail: the bridge down with the flag left behind, a 401, or a 409 when the
+# bridge's mode is off). The token reaches curl on stdin, never on a command line. Exits 0 once sent,
+# otherwise with afplay's status; 64 without one name.
+source ${0:A:h}/../config.sh
+(( $# == 1 )) || { print -u2 "usage: va-cue <name>"; exit 64 }
+if [[ -e $VA_RUN/remote/active ]]; then
+  token=${$(grep -m1 '^VA_BRIDGE_TOKEN=' ~/.config/voice-actions/env 2>/dev/null)#*=}
+  print -r -- "header = \"Authorization: Bearer $token\"" |
+    curl -sS --fail -K - -A va-cue --connect-timeout 1 -m 3 -o /dev/null -H 'Content-Type: application/json' \
+      --data-binary "$(jq -nc --arg cue $1 '{cue: $cue}')" http://127.0.0.1:8787/remote/cue 2>/dev/null && exit 0
+fi
+afplay $VA_WAITING_SOUND

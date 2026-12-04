@@ -1,0 +1,58 @@
+{
+ "language_code": "eng",
+ "language_probability": 1.0,
+ "text": "Send that to Claude.",
+ "words": [
+  {
+   "text": "Send",
+   "start": 0.12,
+   "end": 0.3,
+   "type": "word",
+   "logprob": -0.0004060635983478278
+  },
+  {
+   "text": " ",
+   "start": 0.3,
+   "end": 0.34,
+   "type": "spacing",
+   "logprob": -1.7881377516459906e-06
+  },
+  {
+   "text": "that",
+   "start": 0.34,
+   "end": 0.44,
+   "type": "word",
+   "logprob": -1.7881377516459906e-06
+  },
+  {
+   "text": " ",
+   "start": 0.44,
+   "end": 0.48,
+   "type": "spacing",
+   "logprob": -7.152555099310121e-07
+  },
+  {
+   "text": "to",
+   "start": 0.48,
+   "end": 0.56,
+   "type": "word",
+   "logprob": -7.152555099310121e-07
+  },
+  {
+   "text": " ",
+   "start": 0.56,
+   "end": 0.6,
+   "type": "spacing",
+   "logprob": -0.0004122599493712187
+  },
+  {
+   "text": "Claude.",
+   "start": 0.6,
+   "end": 0.9,
+   "type": "word",
+   "logprob": -0.00035690784586352365
+  }
+ ],
+ "transcription_id": "dzsrIN2GOhYvZBM1jvA4",
+ "audio_duration_secs": 6.9335625
+}

@@ -1,0 +1,16 @@
+#!/bin/zsh
+# Run the listener (build it first with mac/bin/build).
+source ${0:A:h}/../config.sh
+export VA_MAC VA_RUN VA_WHISPER_MODEL VA_EMPTY_SOUND VA_SENT_SOUND VA_LOCK_SOUND VA_UNLOCK_SOUND VA_LOCKED_SOUND VA_AGENT VA_SPEAK_SUGGESTION VA_STT_ENGINE VA_SCRIBE_MODEL \
+  VA_SUMMARY_MODEL VA_ROUTER_SPEED VA_ROUTER_TIMEOUT_S
+# The Scribe service's base URL: only the stub test (test/stt-scribe.sh) sets it.
+[[ -n $VA_SCRIBE_URL ]] && export VA_SCRIBE_URL
+# The router's model, only when it is set, empty included: empty turns routing off, and unset is the
+# agent's default (config.sh; specs/start-router.md, Curtis's decision 12).
+[[ -n ${VA_ROUTER_MODEL+set} ]] && export VA_ROUTER_MODEL
+bin=$VA_MAC/build/release/va-listen
+[[ -x $bin ]] || { print -u2 "va-listen: not built; run mac/bin/build"; exit 1 }
+# The listener itself (no arguments, as va-keep runs it) records the agent it starts with, for
+# bin/va-check, since it reads VA_AGENT only now (specs/archive/mac-agent-switch.md, step 3).
+(( $# )) || print -r -- $VA_AGENT > $VA_RUN/listener-agent
+exec $bin "$@"

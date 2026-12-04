@@ -1,0 +1,33 @@
+#!/bin/zsh
+# va-hooks copilot: print the Copilot CLI hooks file for this checkout, to install as
+# ~/.copilot/hooks/voice.json (Copilot loads it when a session starts). It prints only: installing it
+# writes outside the repo, so that is done by hand. Each command gives its event's name as the first
+# argument (Copilot's input has none) and ends in `|| true`, since a preToolUse command that fails
+# denies the tool. preToolUse has no matcher: pretool.sh runs before every tool and acts only on
+# ask_user. permissionRequest has 3600 s, for permission.sh's wait of up to 3540 s for R or X, after
+# which it steps aside to Copilot's own dialog; sessionEnd and agentStop's stop.sh return at once and
+# go on detached. agentStop has two commands, in this order: stop.sh, then handoff.sh, synchronous,
+# whose block holds a coordinator's turn for its handoff (specs/archive/copilot-coordinator-context.md; a
+# second command's block holds, References, "Copilot probe").
+source ${0:A:h}/../config.sh
+[[ ${1-} == copilot ]] || { print -u2 "usage: va-hooks copilot"; exit 64 }
+typeset -A script=(
+  sessionStart session-start.sh  sessionEnd session-end.sh
+  userPromptSubmitted prompt.sh  userPromptTransformed prompt.sh
+  preToolUse pretool.sh  permissionRequest permission.sh
+  postToolUse status.sh  postToolUseFailure status.sh
+  agentStop "stop.sh handoff.sh"
+)
+events=(sessionStart sessionEnd userPromptSubmitted userPromptTransformed preToolUse permissionRequest
+        postToolUse postToolUseFailure agentStop)
+hooks='{}'
+for event in $events; do
+  hooks=$(jq -c --arg event $event '.[$event] = []' <<< $hooks)
+  for name in ${=script[$event]}; do
+    file=$VA_MAC/hooks/$name
+    hooks=$(jq -c --arg event $event --arg bash "${(qq)file} $event || true" \
+      --argjson timeout $([[ $event == permissionRequest ]] && print 3600 || print 10) \
+      '.[$event] += [{type: "command", bash: $bash, timeoutSec: $timeout}]' <<< $hooks)
+  done
+done
+jq --argjson hooks $hooks -n '{version: 1, hooks: $hooks}'

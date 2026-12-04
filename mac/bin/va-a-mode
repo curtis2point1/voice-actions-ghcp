@@ -1,0 +1,21 @@
+#!/bin/zsh
+# va-a-mode [parts|hold-to-send|status]: how the A button's holds behave (specs/multi-segment-prompts.md,
+# decision 31). parts: every hold is a kept part of a prompt and a lone tap sends them as one, to the
+# tab the first part started in; hold-to-send: the original push to talk, each hold sent at its
+# release. A choice is written to config.local.sh as VA_A_MODE (config.sh's va_set_local, for both
+# agents), which the listener reads at each A press, so it applies at the next press with no restart;
+# within a second the listener also rewrites run/remote-layout.json's a_mode, which the phone's Mac
+# mode follows. Parts kept when switching to hold-to-send stay kept: a lone A tap still sends them,
+# and an X tap with nothing playing cancels them. status (the default) prints the mode.
+source ${0:A:h}/../config.sh
+case ${1:-status} in
+  parts|hold-to-send)
+    va_set_local VA_A_MODE $1 || { print -u2 "va-a-mode: couldn't write config.local.sh"; exit 1 }
+    print -r -- "$(date +%H:%M:%S) va-a-mode $1" >> $VA_RUN/delivery.log
+    print -r -- "A mode $1" ;;
+  status)
+    # As the listener reads it (VoiceCore's aModeSetting): a value that isn't a mode is parts.
+    [[ $VA_A_MODE == hold-to-send ]] || VA_A_MODE=parts
+    print -r -- "A mode $VA_A_MODE" ;;
+  *) print -u2 "usage: va-a-mode parts|hold-to-send|status"; exit 64 ;;
+esac

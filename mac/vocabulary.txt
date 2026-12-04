@@ -1,0 +1,12 @@
+# Names speech-to-text mishears. One per line: the name, then after a colon how it comes out wrong.
+# A line without a colon is just names, comma-separated. Lines starting with # are comments.
+# The listener hints Whisper with the names and fixes their casing in each take, and with
+# VA_STT_ENGINE=scribe sends them to Scribe Realtime as keyterms (up to 50, each up to 20 characters),
+# and with scribe-batch to Scribe v3 (up to 100, each up to 50 characters and 5 words, none with < > { } [ ] \);
+# hooks/prompt.sh tells Claude the names and their mishearings with each voice prompt. All read this
+# file every time, so an edit takes effect at the next take, with no restart. Add a name only once it
+# has been misheard in use: a keyterm can pull a word that only sounds like it toward the name.
+Claude: Cloud, Clod, Clawd
+Supacode: Supercode, Super Code
+Shokz: Shocks, shock's
+ElevenLabs: Eleven Labs, ElevenLab's, 11 Labs

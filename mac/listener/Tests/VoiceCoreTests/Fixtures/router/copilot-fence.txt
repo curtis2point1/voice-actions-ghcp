@@ -1,0 +1,3 @@
+```json
+{"action": "open_repo", "targets": ["r1"], "command": "", "name": ""}
+```

@@ -1,0 +1,56 @@
+#!/bin/zsh
+# va-favorite [current|list|<name>]: the voice all speech uses, picked from the favorites
+# (VA_VOICE_FAVORITES in config.sh), for the listener's Select double tap. Every write is the agent in
+# use's form of a setting (config.sh's va_set_agent), so a voice chosen in one agent's mode stays in that
+# mode (specs/archive/mac-agent-switch.md, decision 8). current (the default) prints the voice now speaking: with
+# the eleven engine the ElevenLabs voice's name (its ID when it has no name in VA_ELEVEN_VOICES); with
+# kokoro the Kokoro voice's name when the favorites hold that name, else kokoro; with inworld the Inworld
+# voice's name (its ID when it has none in VA_INWORLD_VOICES); else say. list prints
+# the favorites, one per line. A name switches to it: an ElevenLabs name is written as VA_ELEVEN_VOICE,
+# an Inworld name (VA_INWORLD_VOICES, specs/inworld-fallback.md step 13) as VA_INWORLD_VOICE, a Kokoro
+# name (VA_KOKORO_VOICES) as VA_KOKORO_VOICE, and say or kokoro (Kokoro in its voice in use)
+# write no voice; the name is kept as the current persona's voice (VA_PERSONA_VOICES[<persona>]=<name>)
+# unless it already is, so bin/va-persona loading a persona's voice writes nothing; then bin/va-engine
+# sets the engine (eleven, inworld, kokoro or say), which starts the Kokoro server for kokoro and stops
+# it for the others. A replaced or retired ElevenLabs name (shared/voices.txt) is taken as the voice in
+# its place. Exits 64 for a name that is no voice, 1 when config.local.sh can't be written, and
+# va-engine's exit otherwise.
+source ${0:A:h}/../config.sh
+case ${1:-current} in
+  current)
+    if [[ $VA_VOICE_DEFAULT == eleven ]]; then
+      name=${(k)VA_ELEVEN_VOICES[(r)$VA_ELEVEN_VOICE]}
+      print -r -- ${name:-$VA_ELEVEN_VOICE}
+    elif [[ $VA_VOICE_DEFAULT == kokoro ]]; then
+      name=${(k)VA_KOKORO_VOICES[(r)$VA_KOKORO_VOICE]}
+      if [[ -n $name ]] && (( ${VA_VOICE_FAVORITES[(Ie)$name]} )); then print -r -- $name; else print kokoro; fi
+    elif [[ $VA_VOICE_DEFAULT == inworld ]]; then
+      name=${(k)VA_INWORLD_VOICES[(r)$VA_INWORLD_VOICE]}
+      print -r -- ${name:-$VA_INWORLD_VOICE}
+    else
+      print -r -- $VA_VOICE_DEFAULT
+    fi ;;
+  list) print -rl -- $VA_VOICE_FAVORITES ;;
+  *)
+    # A replaced or retired ElevenLabs name is taken as the voice in its place (config.sh's
+    # va_eleven_name), so the new name is what is written and logged.
+    set -- "$(va_eleven_name $1)"
+    if [[ $1 == (say|kokoro) ]]; then engine=$1
+    elif (( ${+VA_ELEVEN_VOICES[$1]} )); then
+      engine=eleven
+      va_set_agent VA_ELEVEN_VOICE $1 || { print -u2 "va-favorite: couldn't write config.local.sh"; exit 1 }
+    elif (( ${+VA_INWORLD_VOICES[$1]} )); then
+      engine=inworld
+      va_set_agent VA_INWORLD_VOICE $1 || { print -u2 "va-favorite: couldn't write config.local.sh"; exit 1 }
+    elif (( ${+VA_KOKORO_VOICES[$1]} )); then
+      engine=kokoro
+      va_set_agent VA_KOKORO_VOICE $1 || { print -u2 "va-favorite: couldn't write config.local.sh"; exit 1 }
+    else
+      print -u2 "va-favorite: no voice $1 (an ElevenLabs, Inworld or Kokoro name from config.sh, say or kokoro)"; exit 64
+    fi
+    if [[ ${VA_PERSONA_VOICES[$VA_PERSONA]-} != $1 ]]; then
+      va_set_agent "VA_PERSONA_VOICES[$VA_PERSONA]" $1 || { print -u2 "va-favorite: couldn't write config.local.sh"; exit 1 }
+    fi
+    print -r -- "$(date +%H:%M:%S) va-favorite $1 agent=$VA_AGENT" >> $VA_RUN/delivery.log
+    exec $VA_MAC/bin/va-engine $engine ;;
+esac

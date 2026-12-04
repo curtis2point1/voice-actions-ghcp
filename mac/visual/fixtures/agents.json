@@ -1,0 +1,61 @@
+[
+  {
+    "pid": 900003,
+    "cwd": "/Users/alex/dev/garden-app/.claude/worktrees/beds",
+    "kind": "interactive",
+    "startedAt": 1794700300000,
+    "sessionId": "33333333-0000-4000-8000-000000000003",
+    "name": "Raised beds",
+    "status": "busy"
+  },
+  {
+    "pid": 900001,
+    "cwd": "/Users/alex/dev/garden-app",
+    "kind": "interactive",
+    "startedAt": 1794700100000,
+    "sessionId": "11111111-0000-4000-8000-000000000001",
+    "name": "Planner",
+    "status": "idle"
+  },
+  {
+    "pid": 900005,
+    "id": "5a5a5a5a",
+    "cwd": "/Users/alex/dev/garden-app/.claude/worktrees/soil",
+    "kind": "background",
+    "startedAt": 1794700050000,
+    "sessionId": "55555555-0000-4000-8000-000000000005",
+    "name": "soil-check",
+    "status": "idle",
+    "state": "done"
+  },
+  {
+    "pid": 900002,
+    "cwd": "/Users/alex/dev/garden-app",
+    "kind": "interactive",
+    "startedAt": 1794700200000,
+    "sessionId": "22222222-0000-4000-8000-000000000002",
+    "name": "Watering",
+    "status": "idle"
+  },
+  {
+    "pid": 900006,
+    "id": "6b6b6b6b",
+    "cwd": "/Users/alex/dev/Bird-log/.claude/worktrees/feeder",
+    "kind": "background",
+    "startedAt": 1794700600000,
+    "sessionId": "66666666-0000-4000-8000-000000000006",
+    "name": "feeder",
+    "status": "waiting",
+    "waitingFor": "permission prompt",
+    "state": "blocked"
+  },
+  {
+    "pid": 900004,
+    "cwd": "/Users/alex/dev/Bird-log",
+    "kind": "interactive",
+    "startedAt": 1794700400000,
+    "sessionId": "44444444-0000-4000-8000-000000000004",
+    "name": "Sightings",
+    "status": "idle"
+  }
+]

@@ -1,0 +1,23 @@
+{"type":"session.start","timestamp":"2026-11-17T01:26:57.782Z","data":{"sessionId":"0d5e7a3c-1b2f-4c6d-9e8a-7f1b2c3d4e5f","copilotVersion":"1.0.112"}}
+{"type":"hook.start","timestamp":"2026-11-17T01:27:32.395Z","data":{"hookInvocationId":"h-1","hookType":"userPromptSubmitted","input":{"sessionId":"0d5e7a3c-1b2f-4c6d-9e8a-7f1b2c3d4e5f","prompt":"Reply OK."}}}
+{"type":"hook.end","timestamp":"2026-11-17T01:27:32.417Z","data":{"hookInvocationId":"h-1","hookType":"userPromptSubmitted","success":true}}
+{"type":"hook.start","timestamp":"2026-11-17T01:27:32.418Z","data":{"hookInvocationId":"h-2","hookType":"userPromptTransformed","input":{"sessionId":"0d5e7a3c-1b2f-4c6d-9e8a-7f1b2c3d4e5f","prompt":"Reply OK."}}}
+{"type":"hook.end","timestamp":"2026-11-17T01:27:32.434Z","data":{"hookInvocationId":"h-2","hookType":"userPromptTransformed","success":true}}
+{"type":"user.message","timestamp":"2026-11-17T01:27:32.435Z","data":{"content":"Reply OK.","transformedContent":"Reply OK.","delivery":"idle","hasSubmittedTask":true,"interactionId":"i-1","turnId":"0"}}
+{"type":"assistant.turn_start","timestamp":"2026-11-17T01:27:32.444Z","data":{"turnId":"0","interactionId":"i-1","agentMode":"interactive"}}
+{"type":"session.usage_record","timestamp":"2026-11-17T01:27:34.490Z","data":{"usage":{"inputTokens":455000,"outputTokens":5,"cacheReadTokens":454000,"cacheWriteTokens":1000,"initiator":"user","interactionType":"conversation-agent","maxPromptTokens":1000000}}}
+{"type":"assistant.message","timestamp":"2026-11-17T01:27:34.493Z","data":{"content":"OK","phase":"final_answer","interactionId":"i-1","turnId":"0","toolRequests":[]}}
+{"type":"assistant.turn_end","timestamp":"2026-11-17T01:27:34.494Z","data":{"turnId":"0"}}
+{"type":"hook.start","timestamp":"2026-11-17T01:27:34.496Z","data":{"hookInvocationId":"h-3","hookType":"agentStop","input":{"sessionId":"0d5e7a3c-1b2f-4c6d-9e8a-7f1b2c3d4e5f","transcriptPath":"/Users/user/.copilot/session-state/0d5e7a3c-1b2f-4c6d-9e8a-7f1b2c3d4e5f/events.jsonl","stopReason":"end_turn","stop_hook_active":false,"timestamp":1794878854496,"cwd":"/Users/user/dev/personal/voice-actions"}}}
+{"type":"hook.end","timestamp":"2026-11-17T01:27:34.528Z","data":{"hookInvocationId":"h-3","hookType":"agentStop","success":true,"output":{"decision":"block","reason":"Reply with the word again."}}}
+{"type":"hook.start","timestamp":"2026-11-17T01:27:34.537Z","data":{"hookInvocationId":"h-4","hookType":"userPromptSubmitted","input":{"sessionId":"0d5e7a3c-1b2f-4c6d-9e8a-7f1b2c3d4e5f","prompt":"Reply with the word again."}}}
+{"type":"hook.end","timestamp":"2026-11-17T01:27:34.549Z","data":{"hookInvocationId":"h-4","hookType":"userPromptSubmitted","success":true}}
+{"type":"hook.start","timestamp":"2026-11-17T01:27:34.549Z","data":{"hookInvocationId":"h-5","hookType":"userPromptTransformed","input":{"sessionId":"0d5e7a3c-1b2f-4c6d-9e8a-7f1b2c3d4e5f","prompt":"Reply with the word again."}}}
+{"type":"hook.end","timestamp":"2026-11-17T01:27:34.560Z","data":{"hookInvocationId":"h-5","hookType":"userPromptTransformed","success":true}}
+{"type":"user.message","timestamp":"2026-11-17T01:27:34.560Z","data":{"content":"Reply with the word again.","transformedContent":"Reply with the word again.","delivery":"queued","hasSubmittedTask":true,"interactionId":"i-2","turnId":"0"}}
+{"type":"assistant.turn_start","timestamp":"2026-11-17T01:27:34.562Z","data":{"turnId":"0","interactionId":"i-2","agentMode":"interactive"}}
+{"type":"session.usage_record","timestamp":"2026-11-17T01:27:35.740Z","data":{"usage":{"inputTokens":455050,"outputTokens":5,"cacheReadTokens":455000,"cacheWriteTokens":50,"initiator":"user","interactionType":"conversation-agent","maxPromptTokens":1000000}}}
+{"type":"assistant.message","timestamp":"2026-11-17T01:27:35.742Z","data":{"content":"again","phase":"final_answer","interactionId":"i-2","turnId":"0","toolRequests":[]}}
+{"type":"assistant.turn_end","timestamp":"2026-11-17T01:27:35.742Z","data":{"turnId":"0"}}
+{"type":"hook.start","timestamp":"2026-11-17T01:27:35.743Z","data":{"hookInvocationId":"h-6","hookType":"agentStop","input":{"sessionId":"0d5e7a3c-1b2f-4c6d-9e8a-7f1b2c3d4e5f","transcriptPath":"/Users/user/.copilot/session-state/0d5e7a3c-1b2f-4c6d-9e8a-7f1b2c3d4e5f/events.jsonl","stopReason":"end_turn","stop_hook_active":true,"timestamp":1794878855743,"cwd":"/Users/user/dev/personal/voice-actions"}}}
+{"type":"hook.end","timestamp":"2026-11-17T01:27:35.764Z","data":{"hookInvocationId":"h-6","hookType":"agentStop","success":true}}

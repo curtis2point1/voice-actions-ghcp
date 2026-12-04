@@ -1,0 +1,59 @@
+#!/bin/zsh
+# va-send [--paste] <zmx session> <text file>: type the text into a voice-prompted Claude Code session and submit it.
+# --paste sends it as one terminal paste, newlines kept (Start's "paste"); otherwise it is typed as one line.
+# Exit codes: 2 the session is gone, 3 a permission request is waiting, 4 the session has no voice mark.
+source ${0:A:h}/../config.sh
+paste=0
+[[ ${1-} == --paste ]] && { paste=1; shift }
+session=${1:?zmx session} file=${2:?text file}
+if (( paste )); then text=$(<$file); else text=$(tr '\n' ' ' < $file); fi
+text=${${text##[[:space:]]#}%%[[:space:]]#}
+[[ -n $text ]] || { print -u2 "va-send: empty text"; exit 1 }
+log() { print -r -- "$(date +%H:%M:%S) va-send $session $*" >> $VA_RUN/delivery.log }
+
+if ! zmx list --short | grep -qxF -- $session; then
+  log "refused: no such session"; exit 2
+fi
+# A permission request waiting in this tab: hooks/permission.sh's run/pending/<session>/<nonce>.json,
+# while its hook runs and under 3600 s old (a leftover's pid can come back). The Return would reach
+# the agent's dialog.
+zmodload zsh/datetime
+request_waiting() {
+  local f pid at
+  for f in $VA_RUN/pending/$session/*.json(N); do
+    read -r pid at <<< "$(jq -r '"\(.pid // 0) \(.at // 0)"' $f 2>/dev/null)"
+    [[ $pid == <-> ]] && (( pid > 1 )) && [[ $at == <->(|.<->) ]] && (( EPOCHREALTIME - at < 3600 )) &&
+      kill -0 $pid 2>/dev/null && return 0
+  done
+  return 1
+}
+if request_waiting; then
+  log "refused: a permission request is pending"; exit 3
+fi
+if [[ ! -f $VA_RUN/voice/$session ]]; then
+  log "refused: no voice mark"; exit 4
+fi
+
+print -rn -- $text > $VA_RUN/voice/$session
+if (( paste )); then
+  # Bracketed paste: Claude Code takes it whole (a long one shows as [Pasted text #1 +N lines]),
+  # sent in pieces too. zmx 0.8.1 drops one send of more than about 4 KB and still exits 0
+  # (2026-11-14: 4088 bytes always arrived, 4090 and more mostly not), which lost Start's
+  # pastes of long text. So 1000 characters at a time: under 4 KB at 4 bytes each.
+  zmx send $session $'\e[200~'
+  for ((i = 0; i < ${#text}; i += 1000)); do
+    zmx send $session "${text:$i:1000}"
+    sleep 0.05
+  done
+  zmx send $session $'\e[201~'
+  sleep 0.1
+  log "pasted ${#text} characters"
+else
+  # One long piece arrives as a paste, so send 200 characters at a time.
+  for ((i = 0; i < ${#text}; i += 200)); do
+    zmx send $session "${text:$i:200}"
+    sleep 0.1
+  done
+  log "sent ${#text} characters"
+fi
+zmx send $session $'\r'

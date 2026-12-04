@@ -1,0 +1,47 @@
+#!/bin/zsh
+# va-front-check <zmx session> [--pending <file> [--unsaid]] [--waiting <file>...] -- <command...>:
+# runs the command only while what it would play is still wanted, else drops it. Desk chat mode's
+# switch back to Mac mode (specs/desk-chat-mode.md, decision 9) queues the tab in front's waiting
+# request and summaries as one speech-queue item (bin/va-play), and va-play runs this when that item's
+# turn comes, holding the queue's lock, right before va-speak, as the hooks check their own items at
+# their turn (hooks/stop.sh's `wanted`, hooks/permission.sh's `unsaid`). It drops the item when:
+# - the session is no longer the tab in front (Curtis moved on: a B or X after another tab's name
+#   must not act on this one's request);
+# - any waiting file is gone (the tab's own Stop-hook item played it, or a newer reply replaced it);
+# - the request's pending file is gone, or answered (its `.decision` file written), or, with
+#   --unsaid, said since (`"spoken": true`).
+# What it drops stays for B's tap, L and the request's reminder. A drop is one line in run/speak.log,
+# `"kind":"switch back"`, with `why`, and exits 0.
+source ${0:A:h}/../config.sh
+(( $# )) || { print -u2 "usage: va-front-check <zmx session> [--pending <file> [--unsaid]] [--waiting <file>...] -- <command...>"; exit 64 }
+session=$1; shift
+pending= unsaid=
+typeset -a waiting
+while (( $# )); do
+  case $1 in
+    --pending) pending=${2-}; shift 2 ;;
+    --unsaid) unsaid=1; shift ;;
+    --waiting) shift; while (( $# )) && [[ $1 != -- ]]; do waiting+=("$1"); shift; done ;;
+    --) shift; break ;;
+    *) print -u2 "va-front-check: unknown argument $1"; exit 64 ;;
+  esac
+done
+(( $# )) || { print -u2 "va-front-check: no command"; exit 64 }
+
+why=
+front=$(supacode tab list -f 2>/dev/null)
+[[ -n $front && supa-${(L)front} == $session ]] || why="moved on"
+if [[ -z $why ]]; then
+  for f in $waiting; do [[ -f $f ]] || { why="played or replaced"; break }; done
+fi
+if [[ -z $why && -n $pending ]]; then
+  if [[ ! -f $pending || -e ${pending%.json}.decision ]]; then why=answered
+  elif [[ -n $unsaid && $(jq -r '.spoken' $pending 2>/dev/null) != false ]]; then why=said
+  fi
+fi
+if [[ -n $why ]]; then
+  jq -nc --arg at "$(date +%H:%M:%S)" --arg session $session --arg why $why \
+    '{at: $at, kind: "switch back", session: $session, result: "dropped", why: $why}' >> $VA_RUN/speak.log
+  exit 0
+fi
+exec "$@"

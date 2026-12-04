@@ -1,0 +1,61 @@
+#!/bin/zsh
+# va-status <transcript> <state line>: one spoken sentence on where a session stands, for A's double
+# tap (the listener's statusTapped). The latest turn comes from the session's transcript (Claude
+# Code's: bin/va-status.jq; with VA_AGENT=copilot, its events.jsonl: bin/copilot-status.jq,
+# specs/archive/copilot-voice-parity.md, step 3): its prompts, the assistant's latest text and its last few
+# tool calls; the state line is the listener's, from the session file (VoiceCore's stateLine), and the
+# sentence opens with it. The call is the summaries' (VA_SUMMARY_MODEL and VA_SUMMARY_EFFORT in
+# config.sh), with prompts/status.md as its instructions and no persona, killed after 15 s as the Stop
+# hook kills its own after 20. Prints the sentence on one line. Exits 1 with no turn in the
+# transcript, 2 when the call failed, 3 when it was killed, 4 when it said nothing; the listener then
+# says the state line alone. Reads only the transcript (and Copilot's workspace.yaml beside it), and
+# writes only its own folder in run/tmp, removed on exit.
+source ${0:A:h}/../config.sh
+(( $# == 2 )) || { print -u2 "usage: va-status <transcript> <state line>"; exit 64 }
+transcript=$1 state=$2
+[[ -r $transcript ]] || exit 1
+mkdir -p $VA_RUN/tmp
+work=$(mktemp -d $VA_RUN/tmp/status.XXXXXX) || exit 1
+trap 'rm -rf $work' EXIT
+filter=$VA_MAC/bin/va-status.jq
+[[ $VA_AGENT == copilot ]] && filter=$VA_MAC/bin/copilot-status.jq
+jq -Rrn -f $filter < $transcript > $work/turn.txt 2>/dev/null && [[ -s $work/turn.txt ]] || exit 1
+{ print -r -- "State: $state"; print; cat $work/turn.txt } > $work/input.txt
+# VA_SUMMARY: the hooks exit at once inside this call, as inside the summary's.
+if [[ $VA_AGENT == copilot ]]; then
+  # stop.sh's copilot_call, copied as claude's call above copies its claude_call: copilot -p has no
+  # system prompt, so the instructions and the input go in one prompt, the input between tags; no
+  # tools (--available-tools=__none__, a name that doesn't exist: copilot_call says why an empty list
+  # won't do), no ask_user, no custom instructions, and the model flags only when set. Run from the
+  # session's folder (workspace.yaml's cwd: beside events.jsonl), as stop.sh's call runs from the
+  # hook's, so it reads no settings of the listener's folder; the listener's when there is none.
+  cwd=$(sed -n 's/^cwd:[[:space:]]*//p' ${transcript:h}/workspace.yaml 2>/dev/null | head -n 1)
+  [[ $cwd == (\"*\"|\'*\') ]] && cwd=${cwd[2,-2]}
+  [[ -n $cwd && -d $cwd ]] && cd -- $cwd
+  VA_SUMMARY=1 copilot -p "$(<$VA_MAC/prompts/status.md)
+
+Where these instructions say the user's message, they mean the status between the <status> tags below.
+
+<status>
+$(<$work/input.txt)
+</status>" -s --no-color --no-ask-user --no-custom-instructions \
+    ${VA_SUMMARY_MODEL:+--model} ${VA_SUMMARY_MODEL:+$VA_SUMMARY_MODEL} \
+    ${VA_SUMMARY_EFFORT:+--reasoning-effort} ${VA_SUMMARY_EFFORT:+$VA_SUMMARY_EFFORT} \
+    --available-tools=__none__ < /dev/null > $work/sentence.txt 2> $work/err.txt &
+else
+  VA_SUMMARY=1 claude -p --model $VA_SUMMARY_MODEL --effort $VA_SUMMARY_EFFORT --no-session-persistence --safe-mode --tools "" \
+    --system-prompt "$(<$VA_MAC/prompts/status.md)" < $work/input.txt > $work/sentence.txt 2> $work/err.txt &
+fi
+pid=$!
+# macOS has no timeout: kill the call after 15 s. Off stdout, or a caller reading it would wait out the sleep.
+{ sleep 15; kill $pid } >/dev/null 2>&1 &
+watchdog=$!
+wait $pid; rc=$?
+kill $watchdog 2>/dev/null
+(( rc > 128 )) && exit 3
+(( rc != 0 )) && exit 2
+sentence=$(tr '\n' ' ' < $work/sentence.txt)
+sentence=${${sentence##[[:space:]]#}%%[[:space:]]#}
+sentence=${sentence//\`/}   # say would read a backtick aloud
+[[ -n $sentence ]] || exit 4
+print -r -- $sentence

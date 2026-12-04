@@ -1,0 +1,997 @@
+<!doctype html>
+<!--
+  The visual summary's window (specs/archive/mac-visual-summary.md), served by server.py. It follows the
+  event stream (/events, or /events?session=<zmx session> with this page's own ?session=), turns each
+  view's Markdown into HTML with marked, and draws each mermaid block with mermaid, showing the
+  block's text when it can't be drawn. Raw HTML in the Markdown is shown as text, never run. With
+  &once=1 (check mode) it closes the stream once the first view is drawn, so headless Chrome's
+  --dump-dom finishes. Everything is drawn inside #visual and sized from that box alone, never the
+  window. The window shows one of four full-screen pages (specs/archive/mac-status-panel.md): status,
+  summary (#visual), spoken and reply, set by the status stream (/status-events), which also sends
+  the status page's sessions, voice and queue; ArrowUp and ArrowDown ask the server for the next
+  page (POST /page) and the stream shows it; on the reply page the stream's scroll events, from the
+  D-pad's left and right (POST /scroll, AO-12), scroll the reply, whose edge the page reports (POST
+  /reply-edge). With &once=1 that stream closes once it has had a page
+  and a status. Every page but status has the tab sidebar on the left (specs/archive/mac-tab-sidebar.md),
+  drawn from each status's sidebar, with the view's tab highlighted; a view whose tab has no row
+  shows one line instead of the summary, spoken and reply pages.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Visual summary</title>
+<!-- Installable as an app on the phone (specs/mac-visual-mobile.md, step 9); no service worker. -->
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #ffffff;
+    --fg: #000000;
+    --muted: #333333;
+    --rule: #000000;
+    --code-bg: #e8e8e8;
+    --spoken-past: #5c5c5c;
+    --mark-bg: #ffd60a;
+    --mark-fg: #000000;
+    --side-bg: #f2f2f2;
+    --front-bg: #d6e6ff;
+    --front-bar: #0a5fd1;
+    --dot: #d06000;
+    --warn-fg: #9a4a00;
+    --alert-bg: #c4000f;
+    --alert-fg: #ffffff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #000000;
+      --fg: #e0e0e0;   /* a light gray, slightly dimmer than white (Curtis, 2026-11-17, 20:42; #ffffff until then) */
+      --muted: #cccccc;
+      --side-bg: #141414;
+      --front-bg: #1d3a6b;
+      --front-bar: #5aa2ff;
+      --dot: #ff9f0a;
+      --warn-fg: #ffb340;
+      --alert-bg: #ff4d4f;
+      --alert-fg: #000000;
+      --rule: #ffffff;
+      --code-bg: #2a2a2a;
+      --spoken-past: #a3a3a3;
+    }
+  }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--fg); }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Helvetica, Arial, sans-serif; }
+  /* The page's layout: four full-screen pages, status, summary (#visual), spoken and reply, one
+     shown at a time by #page's data-page. */
+  #page { display: flex; width: 100vw; height: 100vh; }
+  #page:not([data-page="status"]) > #status,
+  #page:not([data-page="spoken"]) > #spoken,
+  #page:not([data-page="summary"]) > #visual,
+  #page:not([data-page="reply"]) > #reply { display: none; }
+  #status, #spoken, #reply, #norow { flex: 1 1 0; min-width: 0; min-height: 0; }
+  /* The tab sidebar (specs/archive/mac-tab-sidebar.md), #page's first child, on every page but status: the
+     open tabs of the Mac's agent in one list, in the D-pad's order (decision 17), each with its repo
+     in small type, the tab the main area shows highlighted. 22% of the window, so the main area
+     keeps 78%. Its type is sized from its own box (fitSidebar). */
+  #sidebar { flex: none; width: 22vw; min-height: 0; overflow: hidden; container-type: size; background: var(--side-bg); }
+  #page[data-page="status"] > #sidebar { display: none; }
+  #sidebar-frame {
+    box-sizing: border-box; height: 100%; overflow-y: auto; scrollbar-width: none;
+    padding: 0.6em 0 0.6em; font-size: 6cqw; line-height: 1.2;
+  }
+  #sidebar-frame ul { list-style: none; margin: 0; padding: 0; }
+  .tab { padding: 0.3em 0.6em 0.3em 1.3em; border-left: 0.18em solid transparent; }
+  .tab[data-tab] { cursor: pointer; -webkit-tap-highlight-color: transparent; }   /* a tap goes to the tab */
+  .tab-repo {
+    font-size: 0.55em; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase;
+    color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .tab[data-front="1"] { background: var(--front-bg); border-left-color: var(--front-bar); }
+  /* The name's box reaches into the row's left gutter, so the summary-waiting dot (AO-11) sits there,
+     level with the name, inside the box's clip, and the name starts in the same place with or without it. */
+  .tab-name {
+    font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    margin-left: -1.3em; padding-left: 1.3em;
+  }
+  .tab-dot {
+    display: inline-block; width: 0.5em; height: 0.5em; border-radius: 50%; background: var(--dot);
+    margin: 0 0.35em 0 -0.85em; vertical-align: 0.08em;
+  }
+  .tab-info { font-size: 0.78em; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tab[data-front="1"] :is(.tab-info, .tab-repo) { color: var(--fg); }
+  .tab-context[data-mark="1"] { color: var(--warn-fg); font-weight: 700; }
+  .tab-context[data-mark="2"] {
+    color: var(--alert-fg); background: var(--alert-bg); font-weight: 700; border-radius: 0.2em; padding: 0 0.25em;
+  }
+  /* A tab with no row, one not running the Mac's agent (decision 16): one short line in place of the
+     summary, spoken and reply pages, which are still drawn, hidden. */
+  #page:not([data-norow="1"]) > #norow, #page[data-page="status"] > #norow { display: none; }
+  #page[data-norow="1"]:not([data-page="status"]) > :is(#spoken, #visual, #reply) { display: none; }
+  #norow { container-type: size; display: flex; align-items: center; justify-content: center; }
+  #norow p { margin: 0; font-size: max(18px, min(5cqh, 3.4cqw)); color: var(--muted); }
+  /* The status page: its type on #status-frame, since #status's own cqh would measure the page. */
+  #status { overflow: auto; container-type: size; }
+  #status-frame { box-sizing: border-box; padding: 3cqmin 4cqmin; font-size: clamp(12px, 2.6cqh, 20px); line-height: 1.3; }
+  #status-frame h2 { font-size: 1.1em; margin: 0.8em 0 0.2em; color: var(--muted); }
+  #status-frame ul { list-style: none; margin: 0; padding: 0; }
+  #status-frame li { margin: 0.1em 0; }
+  #status-frame p { margin: 0.2em 0; }
+  #voice { font-weight: 600; }
+  .session .name, .item .id { font-weight: 600; }
+  .session .details { color: var(--muted); }
+  #view-switch { float: right; font: inherit; color: var(--fg); background: none; border: 0.06em solid var(--rule); border-radius: 0.3em; padding: 0.1em 0.6em; cursor: pointer; }
+  /* The spoken and reply pages: their type on a child, as on #status-frame. */
+  #spoken, #reply { overflow: hidden; container-type: size; }
+  /* The spoken page, to be read from across the room on a full-screen window: the tab's name, its
+     status a step smaller and lighter, then the summary a little smaller again, in a centered
+     column about 60% of the window's width. Each size is from #spoken's height, capped by its
+     width so a narrow window keeps the words on the page. */
+  #spoken-frame {
+    box-sizing: border-box; height: 100%; display: flex; flex-direction: column; align-items: center;
+    padding: 5cqh 4cqw 4cqh; line-height: 1.3;
+  }
+  #spoken-tab {
+    flex: none; max-width: 100%; margin: 0; font-size: max(20px, min(7cqh, 4.4cqw)); font-weight: 700;
+    line-height: 1.15; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  #spoken-state {
+    flex: none; max-width: 100%; margin: 0.2em 0 0; font-size: max(17px, min(5.6cqh, 3.5cqw)); font-weight: 400;
+    color: var(--muted); text-align: center;
+  }
+  #spoken-tab:empty, #spoken-state:empty { display: none; }
+  #spoken-heard {
+    flex: none; width: min(62cqw, 100%); margin: 1.2em 0 0.3em; font-size: max(14px, min(3.2cqh, 2cqw));
+    font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted);
+  }
+  /* The summary's text: one text node in #spoken-text, or while it plays here (VA-50) each word a
+     span, those spoken dimmed and the one being spoken marked. Only colours change, so the words
+     never move. */
+  #spoken-text {
+    flex: 1 1 0; min-height: 0; width: min(62cqw, 100%); overflow-y: auto; scrollbar-width: none;
+    font-size: max(16px, min(5cqh, 3.1cqw)); line-height: 1.4; white-space: pre-wrap; overflow-wrap: break-word;
+  }
+  #spoken-text .past { color: var(--spoken-past); }
+  #spoken-text .now {
+    color: var(--mark-fg); background: var(--mark-bg); border-radius: 0.12em;
+    box-shadow: 0 0 0 0.08em var(--mark-bg); -webkit-box-decoration-break: clone; box-decoration-break: clone;
+  }
+  /* The reply page, read full screen: a centered column 80% of the window's width, wider than the
+     spoken page's, its type from #reply's height up to 28px. */
+  #reply-frame {
+    box-sizing: border-box; height: 100%; display: flex; flex-direction: column; align-items: center;
+    padding: 3cqmin 4cqmin; font-size: clamp(17px, 2.75cqh, 28px); line-height: 1.4;
+  }
+  #reply-title, #reply-body { width: min(80cqw, 100%); }
+  #reply-title { flex: none; margin: 0 0 0.5em; font-weight: 600; color: var(--muted); }
+  #reply-title:empty { display: none; }
+  #reply-body { flex: 1 1 0; min-height: 0; overflow-y: auto; overflow-wrap: break-word; outline: none; }
+  #reply-body > :first-child { margin-top: 0; }
+  #reply-body h1, #reply-body h2, #reply-body h3, #reply-body h4 { font-size: 1.1em; margin: 0.8em 0 0.3em; }
+  #reply-body table { border-collapse: collapse; }
+  #reply-body th, #reply-body td { border: 0.06em solid var(--rule); padding: 0.15em 0.45em; text-align: left; vertical-align: top; }
+  #reply-body code { font-family: ui-monospace, Menlo, monospace; font-size: 0.9em; background: var(--code-bg); padding: 0 0.15em; }
+  #reply-body pre { white-space: pre-wrap; }
+  #reply-body pre code { background: none; padding: 0; }
+  #status-frame table { border-collapse: collapse; margin: 0 0 0.3em; font-size: 0.85em; }
+  #status-frame th, #status-frame td { border: 0.06em solid var(--rule); padding: 0.1em 0.4em; text-align: left; vertical-align: top; }
+  /* The visual summary's own box. Everything inside is sized from it (cq units, and fit() below
+     from its own height), so it can be given any part of the page. */
+  #visual { flex: 1 1 0; min-width: 0; min-height: 0; overflow: hidden; container-type: size; }
+  #frame { box-sizing: border-box; height: 100%; display: flex; flex-direction: column; padding: 4cqmin 5cqmin; }
+  #title {
+    flex: none; margin-bottom: 0.6em; font-size: clamp(12px, 4.5cqh, 40px); font-weight: 600;
+    color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  #title:empty { display: none; }
+  #body { flex: 1 1 0; min-height: 0; overflow: hidden; line-height: 1.25; overflow-wrap: break-word; }
+  #body > :first-child { margin-top: 0; }
+  #body h1, #body h2, #body h3, #body h4, #body h5, #body h6 { font-size: 1.1em; line-height: 1.15; margin: 0 0 0.35em; }
+  #body p, #body ul, #body ol, #body table, #body pre, #body .diagram { margin: 0 0 0.35em; }
+  #body ul, #body ol { padding-left: 1.3em; }
+  #body li { margin: 0.1em 0; }
+  #body table { border-collapse: collapse; }
+  #body th, #body td { border: 0.06em solid var(--rule); padding: 0.15em 0.45em; text-align: left; vertical-align: top; }
+  #body code { font-family: ui-monospace, Menlo, monospace; font-size: 0.9em; background: var(--code-bg); padding: 0 0.15em; }
+  #body pre { white-space: pre-wrap; font-size: 0.8em; }
+  #body pre code { background: none; padding: 0; }
+  #body .diagram svg { display: block; max-width: none; }
+  /* The phone layout (specs/mac-visual-mobile.md, decisions 4 and 13): under 700px wide, a phone or a
+     narrow window, #page is one row of full-screen views swiped through with scroll-snap: the sidebar
+     first, the home view, then the summary, the spoken page and the reply (Curtis, 2026-11-17, 20:42;
+     the reply before the spoken page until then), #norow in place of the three for a tab with no row. The window's page (data-page) chooses nothing here, and the status
+     page isn't one of them. Each view scrolls up and down on its own: the summary at a fixed size
+     (fit() leaves it), its diagrams and tables sideways, each in its own box. */
+  @media (max-width: 700px) {
+    /* 100dvh, not 100vh: on a phone 100vh reaches under the browser's URL bar. */
+    #page {
+      height: 100dvh; overflow-x: auto; overflow-y: hidden; scroll-snap-type: x mandatory; scrollbar-width: none;
+      overscroll-behavior-x: contain;
+    }
+    #page > * { flex: none; width: 100vw; height: 100dvh; scroll-snap-align: start; scroll-snap-stop: always; }
+    #page > #status { display: none !important; }
+    #page > :is(#sidebar, #visual, #reply, #spoken) { display: block !important; }
+    #page[data-norow="1"] > :is(#visual, #reply, #spoken) { display: none !important; }
+    #page[data-norow="1"] > #norow { display: flex !important; }
+    #page:not([data-norow="1"]) > #norow { display: none !important; }
+    #page > #sidebar { order: 0; }
+    #page > #norow, #page > #visual { order: 1; }
+    #page > #spoken { order: 2; }   /* spoken before reply (Curtis, 2026-11-17, 20:42) */
+    #page > #reply { order: 3; }
+    #frame { font-size: 18px; }
+    /* The spoken text as large as fits the screen (Curtis, 2026-11-17, 20:41): it starts at 13% of
+       the view's width, the whole width, and fitSpoken shrinks it to fit, down to 16px. */
+    #spoken-text { width: 100%; font-size: 13cqw; line-height: 1.3; }
+    #spoken-tab { font-size: max(24px, 7cqw); }
+    #spoken-state { font-size: max(18px, 5cqw); }
+    /* A table or diagram wider than the phone scrolls sideways in its own box, so a swipe anywhere
+       else still moves to the next view (a sideways-scrolling #body would take every swipe). */
+    #body { overflow-y: auto; overflow-x: hidden; }
+    #body :is(.diagram-scroll, .table-scroll), #reply-body .table-scroll { overflow-x: auto; }
+    #reply-body { overflow-x: hidden; }   /* the reply's tables likewise, so a swipe on its text changes view */
+  }
+</style>
+<script src="/vendor/marked.min.js"></script>
+<script src="/vendor/mermaid.min.js"></script>
+</head>
+<body>
+<main id="page" data-page="summary">
+  <nav id="sidebar"><div id="sidebar-frame"></div></nav>
+  <section id="norow"><p id="norow-text"></p></section>
+  <section id="status" data-view="compact"><div id="status-frame"><button id="view-switch" type="button">Detailed</button><p id="voice"></p><div id="sessions"></div><div id="queue"></div></div></section>
+  <section id="spoken"><div id="spoken-frame"><h1 id="spoken-tab"></h1><p id="spoken-state"></p><p id="spoken-heard"></p><div id="spoken-text"></div></div></section>
+  <section id="visual"><div id="frame"><header id="title"></header><div id="body"></div></div></section>
+  <section id="reply"><div id="reply-frame"><header id="reply-title"></header><div id="reply-body" tabindex="-1"></div></div></section>
+</main>
+<script>
+"use strict";
+const LINES = 6;          // about six lines fill the box
+const LINE_HEIGHT = 1.25; // #body's line-height
+const SMALLEST = 8;       // px: the fit goes no smaller
+const MERMAID_FONT = 16;  // px: the size mermaid draws its text at, in the SVG's own units
+
+const phone = matchMedia("(max-width: 700px)");   // the phone layout (specs/mac-visual-mobile.md)
+const params = new URLSearchParams(location.search);
+const pinned = params.get("session");
+const once = params.get("once") === "1";
+const frame = document.getElementById("frame");
+const titleBox = document.getElementById("title");
+const body = document.getElementById("body");
+let drawn = 0, lastView = null;
+
+function escapeHtml(text) {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+// Raw HTML is shown as text: marked makes no HTML tokens at all, so every less-than sign is plain
+// text and escaped. (Escaping only the html renderer's output wasn't enough: in marked 12 an inline
+// kbd, code, pre or script tag passes the text after it through unescaped, the review of
+// 2026-11-14.) Links and images become their text.
+if (window.marked) {
+  marked.use({
+    tokenizer: { html() { return undefined; }, tag() { return undefined; } },
+    renderer: {
+      link(href, title, text) { return text; },
+      image(href, title, text) { return text; },
+    },
+  });
+}
+// Each table in a box of its own (the summary's and the reply's), which the phone layout scrolls
+// sideways, so the view around it never does and a swipe on its text changes view; on the desk the
+// box changes nothing.
+function boxTables(root) {
+  for (const table of root.querySelectorAll("table")) {
+    const scroller = document.createElement("div");
+    scroller.className = "table-scroll";
+    table.replaceWith(scroller);
+    scroller.append(table);
+  }
+}
+function toHtml(markdown) {
+  return window.marked ? marked.parse(markdown) : "<pre>" + escapeHtml(markdown) + "</pre>";
+}
+
+// The largest type at which everything in #body fits, starting from about six lines of the box.
+function fits() {
+  return body.scrollHeight <= body.clientHeight + 1 && body.scrollWidth <= body.clientWidth + 1;
+}
+function fit() {
+  if (phone.matches) {   // the phone layout's summary keeps its CSS size and scrolls (decision 13)
+    frame.style.removeProperty("font-size");
+    return;
+  }
+  const most = body.clientHeight / (LINES * LINE_HEIGHT);
+  if (!(most > 0)) return;
+  frame.style.fontSize = most + "px";
+  if (!body.firstChild || fits()) return;
+  let lo = SMALLEST, hi = most;
+  while (hi - lo > 0.25) {
+    const mid = (lo + hi) / 2;
+    frame.style.fontSize = mid + "px";
+    if (fits()) lo = mid; else hi = mid;
+  }
+  frame.style.fontSize = lo + "px";
+}
+
+// A diagram at the type's scale, its text the size of the text around it: its box sized in em (the
+// SVG's own em is mermaid's 16 px, set by its style), and the SVG filling the box.
+function sizeDiagram(box, svg) {
+  const view = svg.viewBox && svg.viewBox.baseVal;
+  svg.removeAttribute("width");
+  svg.removeAttribute("height");
+  svg.style.maxWidth = "none";
+  if (view && view.width > 0 && view.height > 0) {
+    box.style.width = view.width / MERMAID_FONT + "em";
+    box.style.height = view.height / MERMAID_FONT + "em";
+    svg.style.width = "100%";
+    svg.style.height = "100%";
+  }
+}
+async function drawDiagrams(seq) {
+  const blocks = body.querySelectorAll("pre > code.language-mermaid");
+  if (!blocks.length || !window.mermaid) return;
+  const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+  mermaid.initialize({ startOnLoad: false, securityLevel: "strict", theme: dark ? "dark" : "default", suppressErrorRendering: true });
+  let n = 0;
+  for (const code of blocks) {
+    const id = "diagram-" + seq + "-" + n++;
+    try {
+      const source = code.textContent;
+      if ((await mermaid.parse(source, { suppressErrors: true })) === false) continue;
+      const { svg } = await mermaid.render(id, source);
+      if (seq !== drawn) return;
+      const box = document.createElement("div");
+      box.className = "diagram";
+      box.innerHTML = svg;
+      const drawing = box.querySelector("svg");
+      if (!drawing) continue;
+      sizeDiagram(box, drawing);
+      // In a box of its own, which the phone layout scrolls sideways; on the desk it changes nothing.
+      const scroller = document.createElement("div");
+      scroller.className = "diagram-scroll";
+      scroller.append(box);
+      code.parentElement.replaceWith(scroller);
+    } catch (e) {
+      // The block's text stays.
+    } finally {
+      const scratch = document.getElementById("d" + id);  // mermaid's own, left after a failure
+      if (scratch) scratch.remove();
+    }
+  }
+}
+
+// The reply page: the tab in front's last reply in full, as Markdown, with no diagrams (its mermaid
+// blocks stay as code), opened at its top (Curtis, 2026-11-17, 20:39, reversing decision 11's end) each
+// time it is shown and each time a new reply arrives. The page keys scroll it; the arrow keys stay
+// the page switch. The D-pad's left and right scroll it a few lines through the server (AO-12): the
+// listener asks POST /scroll before it walks the tabs, and the server sends a scroll event on the
+// status stream, or answers that the reply is already at that edge, which the page tells it (POST
+// /reply-edge: top, end, both or neither). data-at-end, data-scrolled and data-edge on #reply are
+// for the checks.
+const replyBox = document.getElementById("reply");
+const replyTitle = document.getElementById("reply-title");
+const replyBody = document.getElementById("reply-body");
+let replyShown = null, edgeSent = null;
+let replyGoal = null;   // where a gliding scroll is going (scrollReply), or null
+// markReply [force]: the checks' marks, and the edge sent to the server when it changed (always with
+// force: when the status stream opens, and after every scroll event, since with two windows the
+// server keeps the last report from either). While a scroll glides, its edge is where it is going,
+// sent as it starts, so the press after the one that reaches an edge finds it. A reply hidden behind
+// another page has no height, so it is at both; one hidden because the view's tab has no row
+// (#norow) is "norow", and the server lets left and right walk the tabs there.
+function markReply(force) {
+  const at = replyGoal ?? replyBody.scrollTop;
+  const top = at <= 1;
+  const end = at + replyBody.clientHeight >= replyBody.scrollHeight - 1;
+  const edge = replyBox.parentElement.dataset.norow === "1" ? "norow"
+    : top && end ? "both" : top ? "top" : end ? "end" : "neither";
+  replyBox.dataset.atEnd = replyBody.scrollTop + replyBody.clientHeight >= replyBody.scrollHeight - 1 ? "1" : "0";
+  replyBox.dataset.scrolled = replyBody.scrollTop > 0 ? "1" : "0";
+  replyBox.dataset.edge = edge;
+  if (edge === edgeSent && !force) return;
+  edgeSent = edge;
+  fetch("/reply-edge", { method: "POST", body: edge }).catch(() => {});
+}
+function scrollReplyToTop() {
+  replyGoal = null;
+  replyBody.scrollTop = 0;
+  markReply(false);
+}
+// scrollReply <up|down>: REPLY_SCROLL_LINES lines that way, gliding as an arrow key does. A press
+// during the last one's glide goes on from where that one was going, so quick presses add up. At the
+// top or the end it moves nothing. A goal within REPLY_EDGE_SNAP px of the top or the end goes all
+// the way: a line is a fraction of a pixel and the scroll settles on whole ones, so a press back
+// down to the end could stop short of it by less than a pixel, and the next press, instead of the
+// nothing tone, would glide that sliver unseen.
+const REPLY_SCROLL_LINES = 5, REPLY_EDGE_SNAP = 2;
+function scrollReply(direction) {
+  const style = getComputedStyle(replyBody);
+  const line = parseFloat(style.lineHeight) || 1.2 * parseFloat(style.fontSize) || 16;
+  const most = Math.max(replyBody.scrollHeight - replyBody.clientHeight, 0);
+  const from = replyGoal ?? replyBody.scrollTop;
+  let goal = from + (direction === "up" ? -1 : 1) * REPLY_SCROLL_LINES * line;
+  goal = goal < REPLY_EDGE_SNAP ? 0 : goal > most - REPLY_EDGE_SNAP ? most : goal;
+  if (Math.abs(goal - replyBody.scrollTop) < 1) replyGoal = null;
+  else {
+    replyGoal = goal;
+    replyBody.scrollTo({ top: goal, behavior: "smooth" });
+  }
+  markReply(true);   // even when nothing moved, so another window's stale edge costs one press
+}
+replyBody.addEventListener("scroll", () => markReply(false));
+replyBody.addEventListener("scrollend", () => { replyGoal = null; markReply(false); });
+new ResizeObserver(() => markReply(false)).observe(replyBody);
+function drawReply(reply) {
+  const key = JSON.stringify(reply || null);
+  if (key === replyShown) return;  // only a new reply goes back to its top
+  replyShown = key;
+  replyTitle.textContent = reply ? reply.title || "" : "";
+  if (reply && reply.markdown) {
+    replyBody.innerHTML = toHtml(reply.markdown);
+    boxTables(replyBody);
+  } else {
+    replyBody.textContent = "No reply yet.";
+  }
+  scrollReplyToTop();
+}
+
+// The spoken page: the tab's name and status, from the status page's session for the view's tab
+// (drawn again with each status), then the summary's text as plain text, not Markdown, its words
+// highlighted while it plays (below).
+const spokenTab = document.getElementById("spoken-tab");
+const spokenState = document.getElementById("spoken-state");
+const spokenHeard = document.getElementById("spoken-heard");
+const spokenText = document.getElementById("spoken-text");
+let spokenSession = null;
+
+// The status's session in a zmx session's tab, or null.
+function tabSession(st, tab) {
+  if (!st || !tab) return null;
+  for (const group of st.groups || []) {
+    for (const s of group.sessions || []) if (s.tab === tab) return s;
+  }
+  return null;
+}
+// A session's status line: Working, Idle or Waiting (for what). The background count goes here
+// once the status has it.
+function stateLine(s) {
+  const parts = [];
+  if (s.status === "busy") parts.push("Working");
+  else if (s.status === "idle") parts.push("Idle");
+  else if (s.status === "waiting") parts.push(s.waitingFor ? "Waiting for " + s.waitingFor : "Waiting");
+  return parts.join(" · ");
+}
+function drawSpokenTab() {
+  const s = tabSession(lastStatus, spokenSession);
+  spokenTab.textContent = s ? s.name || "" : "";
+  spokenState.textContent = s ? stateLine(s) : "";
+}
+// A summary longer than the column at its full size (most are 40 to 70 words; one asked for in
+// detail has no limit) gets the largest type down to SPOKEN_SMALLEST of it that fits, and past
+// that it scrolls. In the phone layout the full size is far larger (its CSS) and the floor is
+// SPOKEN_PHONE_SMALLEST px, so the text takes the largest type that fits the screen. Hidden, the
+// page measures nothing; the ResizeObserver fits it again once shown, and when the window or the
+// heading above it (the tab's name and status) changes its box.
+const SPOKEN_SMALLEST = 0.6, SPOKEN_PHONE_SMALLEST = 16;
+function spokenFits() { return spokenText.scrollHeight <= spokenText.clientHeight + 1; }
+function fitSpoken() {
+  spokenText.removeAttribute("style");
+  if (!(spokenText.clientHeight > 0) || spokenFits()) return;
+  const full = parseFloat(getComputedStyle(spokenText).fontSize);
+  let lo = Math.min(full, phone.matches ? SPOKEN_PHONE_SMALLEST : full * SPOKEN_SMALLEST), hi = full;
+  while (hi - lo > 0.5) {
+    const mid = (lo + hi) / 2;
+    spokenText.style.fontSize = mid + "px";
+    if (spokenFits()) lo = mid; else hi = mid;
+  }
+  spokenText.style.fontSize = lo + "px";
+}
+// The word highlight (VA-50, the simple version): while the summary shown plays here, the view's
+// "playing" has when its audio started reaching the player (started, epoch seconds), the lead of
+// silence before it (lead_ms), where in the clip it started (start_s, a resume's) and the clip's
+// length (length_s). The words are spread over that length by their characters (a word's length and
+// its space), and the one under the clip's position now is marked, those before it dimmed. Audio tags
+// ([pause], [softly]) are shown but get no time. Plain text when nothing plays or past the end.
+// While a stream downloads, length_s is the server's estimate (estimated: true; VA-93): past its end
+// the last word stays marked. Once the real length is known, from_s and from_share say where the
+// mark was then, and the rest of the words are spread over the rest of the clip from there, so it
+// speeds up or slows down a little instead of jumping.
+const SPOKEN_TICK_MS = 50;
+const SPOKEN_TOKENS = /\[[^\]]*\]|\s+|[^\s[]+|\[/g;
+let spokenWords = [], spokenEnds = [], spokenTimer = null, spokenPlaying = null, spokenPlain = "";
+function stopHighlight() {
+  if (spokenTimer !== null) clearInterval(spokenTimer);
+  spokenTimer = null;
+  spokenPlaying = null;
+  spokenWords = [];
+  spokenEnds = [];
+  delete spokenText.dataset.word;
+}
+function plainSpoken(text) {
+  stopHighlight();
+  spokenText.textContent = text;
+}
+function playingTiming(playing) {
+  return playing && ["started", "start_s", "lead_ms", "length_s"].every((k) => typeof playing[k] === "number")
+    && playing.length_s > 0 ? playing : null;
+}
+function highlightSpoken(text, playing) {
+  stopHighlight();
+  spokenText.replaceChildren();
+  let total = 0;
+  for (const token of text.match(SPOKEN_TOKENS) || []) {
+    if (/^\s/.test(token) || /^\[.*\]$/.test(token)) {
+      spokenText.append(token);
+      continue;
+    }
+    const word = el("span", "", token);
+    spokenText.append(word);
+    spokenWords.push(word);
+    total += token.length + 1;
+    spokenEnds.push(total);
+  }
+  spokenEnds = spokenEnds.map((end) => end / total);
+  spokenPlaying = playing;
+  tickSpoken();
+  if (spokenPlaying) spokenTimer = setInterval(tickSpoken, SPOKEN_TICK_MS);
+}
+// The share of the characters spoken at a position in the clip: from the handover on, the rest of
+// the words over the rest of the clip.
+function clipShare(p, position) {
+  if (typeof p.from_s === "number" && typeof p.from_share === "number" && position >= p.from_s) {
+    return p.from_share + (1 - p.from_share) * (position - p.from_s) / (p.length_s - p.from_s);
+  }
+  return position / p.length_s;
+}
+// The word under the clip's position now: -1 in the lead, before start_s's word is heard.
+function tickSpoken() {
+  const p = spokenPlaying;
+  if (!p) return;
+  const heard = Date.now() / 1000 - p.started - p.lead_ms / 1000;
+  const position = p.start_s + heard;
+  if (position >= p.length_s && p.estimated !== true) {
+    plainSpoken(spokenPlain);
+    return;
+  }
+  let now = -1;
+  if (heard >= 0) {
+    now = spokenEnds.findIndex((end) => end > clipShare(p, position));
+    if (now < 0) now = spokenWords.length - 1;
+  }
+  if (String(now) === spokenText.dataset.word) return;
+  spokenText.dataset.word = String(now);
+  spokenWords.forEach((word, i) => { word.className = i < now ? "past" : i === now ? "now" : ""; });
+  if (now >= 0) keepInView(spokenWords[now]);
+}
+// A long summary scrolls: its word being spoken stays in the column, a third of the way down.
+function keepInView(word) {
+  const box = spokenText.getBoundingClientRect(), at = word.getBoundingClientRect();
+  if (at.top < box.top || at.bottom > box.bottom) spokenText.scrollTop += at.top - box.top - box.height / 3;
+}
+function drawSpoken(session, spoken) {
+  spokenSession = session || null;
+  drawSpokenTab();
+  if (spoken && typeof spoken.text === "string") {
+    spokenHeard.textContent = spoken.heard ? "Last spoken" : "Not heard yet";
+    if (spoken.text !== spokenPlain) spokenText.scrollTop = 0;  // a new summary opens at its start
+    spokenPlain = spoken.text;
+    const playing = playingTiming(spoken.playing);
+    if (playing) highlightSpoken(spoken.text, playing);
+    else plainSpoken(spoken.text);
+  } else {
+    spokenHeard.textContent = "";
+    spokenPlain = "Nothing spoken yet.";
+    plainSpoken(spokenPlain);
+  }
+  fitSpoken();
+}
+new ResizeObserver(fitSpoken).observe(spokenText);
+
+async function draw(view) {
+  drawReply(view.reply);
+  drawSpoken(view.session, view.spoken);
+  markFront();
+  const seq = ++drawn;
+  lastView = view;
+  titleBox.textContent = view.title || "";
+  document.title = view.title || "Visual summary";
+  body.innerHTML = view.markdown ? toHtml(view.markdown) : "";
+  boxTables(body);
+  fit();
+  await drawDiagrams(seq);
+  if (seq === drawn) fit();
+}
+
+new ResizeObserver(fit).observe(document.getElementById("visual"));
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { if (lastView) draw(lastView); });
+
+const stream = new EventSource("/events" + (pinned ? "?session=" + encodeURIComponent(pinned) : ""));
+stream.onmessage = async (event) => {
+  let view = {};
+  try { view = JSON.parse(event.data); } catch (e) {}
+  if (once) stream.onmessage = null;
+  await draw(view);
+  if (once) stream.close();
+};
+
+// The status page and the page switch: one stream for both.
+const pageBox = document.getElementById("page");
+const voiceBox = document.getElementById("voice");
+const sessionsBox = document.getElementById("sessions");
+const queueBox = document.getElementById("queue");
+const CLOSED = ["Done", "Canceled"];
+
+// el <tag> [<class>] [<text>]: an element with its text set as text, never HTML.
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+// The status page's two views (decision 8): compact, the default, and detailed. ?view= wins, for the
+// checks; otherwise the view kept in localStorage, which may be missing or refused.
+const statusBox = document.getElementById("status");
+const viewSwitch = document.getElementById("view-switch");
+const VIEW_KEY = "va-status-view";
+let lastStatus = null;
+
+function storedView() {
+  try { return localStorage.getItem(VIEW_KEY); } catch (e) { return null; }
+}
+function setView(view, keep) {
+  view = view === "detailed" ? "detailed" : "compact";
+  statusBox.dataset.view = view;
+  viewSwitch.textContent = view === "detailed" ? "Compact" : "Detailed";
+  if (keep) {
+    try { localStorage.setItem(VIEW_KEY, view); } catch (e) {}
+  }
+  if (lastStatus) drawStatus(lastStatus);
+}
+function detailed() { return statusBox.dataset.view === "detailed"; }
+function switchView() { setView(detailed() ? "compact" : "detailed", true); }
+
+// How long a session has run, from its startedAt (ms).
+function runTime(startedAt) {
+  if (typeof startedAt !== "number") return "";
+  const minutes = Math.max(0, Math.floor((Date.now() - startedAt) / 60000));
+  if (minutes < 60) return minutes + " min";
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return hours + " h " + (minutes % 60) + " min";
+  return Math.floor(hours / 24) + " d " + (hours % 24) + " h";
+}
+
+function sessionRow(s) {
+  const row = el("li", "session");
+  row.dataset.session = s.sessionId || "";
+  const marks = [s.status || "unknown"];
+  if (s.front) marks.push("in front");
+  if (s.summary_waiting) marks.push("summary waiting");
+  if (s.kind === "background") marks.push("worker");
+  if (s.kind === "interactive" && !s.tab) marks.push("no tab");
+  if (s.done) marks.push("done");
+  row.append(el("span", "name", s.name || ""), el("span", "marks", " · " + marks.join(" · ")));
+  if (detailed()) {
+    const details = [s.kind || "", s.worktree ? "worktree " + s.worktree : "", runTime(s.startedAt),
+                     s.status === "waiting" && s.waitingFor ? "waiting for " + s.waitingFor : ""].filter(Boolean);
+    row.append(el("span", "details", " · " + details.join(" · ")));
+  }
+  return row;
+}
+
+function drawSessions(st) {
+  sessionsBox.replaceChildren();
+  if (!st.agents_ok) {
+    sessionsBox.append(el("p", "", "Can't list sessions."));
+    return;
+  }
+  for (const group of st.groups || []) {
+    const shown = (group.sessions || []).filter((s) => detailed() || !s.done);
+    if (!shown.length) continue;
+    const list = el("ul", "sessions");
+    for (const s of shown) list.append(sessionRow(s));
+    sessionsBox.append(el("h2", "", group.repo || ""), list);
+  }
+}
+
+const QUEUE_COLUMNS = [["ID", "id"], ["Title", "title"], ["Repo", "repo"], ["Spec", "spec"],
+                       ["Blocked by", "blocked_by"], ["Owner", "owner"], ["Added", "added"], ["Note", "note"]];
+const CLOSED_SHOWN = 10;  // a closed section's newest rows in the detailed view (the file holds them newest first)
+
+function queueTable(items) {
+  const table = el("table", "items");
+  const head = el("tr");
+  for (const [label] of QUEUE_COLUMNS) head.append(el("th", "", label));
+  table.append(el("thead"), el("tbody"));
+  table.tHead.append(head);
+  for (const item of items) {
+    const row = el("tr");
+    row.dataset.id = item.id || "";
+    for (const [, key] of QUEUE_COLUMNS) {
+      const value = item[key];
+      row.append(el("td", "", Array.isArray(value) ? value.join(", ") : (value || "")));
+    }
+    table.tBodies[0].append(row);
+  }
+  return table;
+}
+
+function drawQueueDetailed(queue) {
+  for (const section of queue.sections || []) {
+    const items = section.items || [];
+    const closed = CLOSED.includes(section.name);
+    queueBox.append(el("h2", "", closed ? section.name + " · " + items.length : section.name));
+    if (!items.length) queueBox.append(el("p", "", "None."));
+    else queueBox.append(queueTable(closed ? items.slice(0, CLOSED_SHOWN) : items));
+  }
+}
+
+function drawQueue(queue) {
+  queueBox.replaceChildren();
+  if (!queue) {
+    queueBox.append(el("p", "", "No queue file."));
+    return;
+  }
+  if (detailed()) {
+    drawQueueDetailed(queue);
+    return;
+  }
+  const counts = [];
+  for (const section of queue.sections || []) {
+    const items = section.items || [];
+    if (CLOSED.includes(section.name)) {
+      counts.push(section.name + " " + items.length);
+      continue;
+    }
+    queueBox.append(el("h2", "", section.name));
+    if (!items.length) {
+      queueBox.append(el("p", "", "None."));
+      continue;
+    }
+    const list = el("ul", "items");
+    for (const item of items) {
+      const row = el("li", "item");
+      row.dataset.id = item.id || "";
+      row.append(el("span", "id", item.id || ""), el("span", "title", " " + (item.title || "")));
+      if (item.owner) row.append(el("span", "owner", " · " + item.owner));
+      list.append(row);
+    }
+    queueBox.append(list);
+  }
+  if (counts.length) queueBox.append(el("p", "closed", counts.join(" · ")));
+}
+
+function drawStatus(st) {
+  lastStatus = st;
+  voiceBox.textContent = st.voice_on ? "Voice on" : "Voice off";
+  drawSessions(st);
+  drawQueue(st.queue);
+  drawSpokenTab();
+  drawSidebar();
+}
+
+// The tab sidebar (specs/archive/mac-tab-sidebar.md): the status's sidebar rows, one list in the server's
+// order (the D-pad's, decision 17), each with its repo in small type, its name, then Working, Idle or Waiting, its background count above zero and its
+// context in thousands. A Claude Code tab's context is marked from the first of context_marks and
+// marked strongly from the second; one with a context_window (Copilot) is shown against it and
+// marked from COPILOT_COMPACT_SHARE of it, where Copilot compacts. The row of the view's session is
+// highlighted (decision 8), redrawn with each view and each status. A view whose session has no row
+// (a tab not running the Mac's agent, or one opened since the last status) shows one line in place
+// of the summary, spoken and reply pages (decision 16).
+const sidebarBox = document.getElementById("sidebar");
+const sidebarFrame = document.getElementById("sidebar-frame");
+const norowText = document.getElementById("norow-text");
+const SIDEBAR_SMALLEST = 14;          // px: the sidebar's type goes no smaller, then it scrolls
+const COPILOT_COMPACT_SHARE = 0.8;    // status.py's, for step 6
+
+function thousands(n) { return Math.round(n / 1000) + "k"; }
+function contextPart(t, marks) {
+  if (typeof t.context !== "number") return null;
+  const part = el("span", "tab-context");
+  if (typeof t.context_window === "number" && t.context_window > 0) {
+    part.textContent = thousands(t.context) + " of " + thousands(t.context_window);
+    if (t.context >= COPILOT_COMPACT_SHARE * t.context_window) part.dataset.mark = "1";
+  } else {
+    part.textContent = thousands(t.context);
+    const passed = (Array.isArray(marks) ? marks : []).filter((m) => t.context >= m).length;
+    if (passed) part.dataset.mark = String(Math.min(passed, 2));
+  }
+  return part;
+}
+function tabState(t) {
+  return { busy: "Working", idle: "Idle", waiting: "Waiting" }[t.status] || "";
+}
+function sidebarRow(t, marks) {
+  const row = el("li", "tab");
+  row.dataset.session = t.session || "";
+  if (t.tab) row.dataset.tab = t.tab;
+  const parts = [];
+  if (tabState(t)) parts.push(el("span", "tab-state", tabState(t)));
+  if (typeof t.background === "number" && t.background > 0) parts.push(el("span", "tab-bg", t.background + " in background"));
+  const context = contextPart(t, marks);
+  if (context) parts.push(context);
+  const info = el("div", "tab-info");
+  parts.forEach((part, i) => { if (i) info.append(" · "); info.append(part); });
+  const name = el("div", "tab-name", t.name || "");
+  if (t.summary_waiting === true) {   // a summary waits to play in this tab (AO-11)
+    const dot = el("span", "tab-dot");
+    dot.setAttribute("role", "img");
+    dot.setAttribute("aria-label", "summary waiting");
+    dot.title = "summary waiting";
+    name.prepend(dot);
+  }
+  row.append(el("div", "tab-repo", t.repo || ""), name, info);
+  return row;
+}
+function drawSidebar() {
+  const list = el("ul", "tabs");
+  for (const t of (lastStatus && lastStatus.sidebar) || []) list.append(sidebarRow(t, lastStatus.context_marks));
+  sidebarFrame.replaceChildren(list);
+  fitSidebar();
+}
+function markFront() {
+  let front = null;
+  for (const row of sidebarFrame.querySelectorAll(".tab")) {
+    if (spokenSession && row.dataset.session === spokenSession) {
+      row.dataset.front = "1";
+      front = row;
+    } else {
+      delete row.dataset.front;
+    }
+  }
+  // A status with no sidebar (null: the server couldn't tell, or the agent's rows aren't built yet)
+  // marks no tab as having no row.
+  if (lastStatus && Array.isArray(lastStatus.sidebar) && spokenSession && !front) {
+    pageBox.dataset.norow = "1";
+    norowText.textContent = lastStatus.agent === "copilot" ? "Not a Copilot tab" : "Not a Claude Code tab";
+    markReply(false);   // the server lets left and right walk the tabs
+  } else if (pageBox.dataset.norow) {
+    delete pageBox.dataset.norow;
+    norowText.textContent = "";
+    scrollReplyToTop();   // hidden, its edge was norow; back at its top, as when it was drawn
+  }
+  if (front) keepRowInView(front);
+  if (once) measure();
+}
+// The highlighted row stays in view when the sidebar scrolls, by scrolling the sidebar alone.
+function keepRowInView(row) {
+  const box = sidebarFrame.getBoundingClientRect(), at = row.getBoundingClientRect();
+  if (at.top < box.top) sidebarFrame.scrollTop += at.top - box.top;
+  else if (at.bottom > box.bottom) sidebarFrame.scrollTop += at.bottom - box.bottom;
+}
+// The largest type, from the sidebar's width (its CSS) down to SIDEBAR_SMALLEST, at which every row
+// fits; past that it scrolls.
+function sidebarFits() { return sidebarFrame.scrollHeight <= sidebarFrame.clientHeight + 1; }
+function fitSidebar() {
+  sidebarFrame.style.removeProperty("font-size");
+  if (sidebarFrame.clientHeight > 0 && !sidebarFits()) {
+    const full = parseFloat(getComputedStyle(sidebarFrame).fontSize);
+    let lo = Math.min(SIDEBAR_SMALLEST, full), hi = full;
+    while (hi - lo > 0.25) {
+      const mid = (lo + hi) / 2;
+      sidebarFrame.style.fontSize = mid + "px";
+      if (sidebarFits()) lo = mid; else hi = mid;
+    }
+    sidebarFrame.style.fontSize = lo + "px";
+  }
+  markFront();
+}
+new ResizeObserver(fitSidebar).observe(sidebarBox);
+// A tap or click on a row goes to its tab (specs/mac-visual-mobile.md): the server hands it to the
+// listener, which lands there as L does; the highlight follows once the tab is in front.
+sidebarFrame.addEventListener("click", (event) => {
+  const row = event.target.closest(".tab[data-tab]");
+  if (row) fetch("/focus", { method: "POST", body: row.dataset.tab }).catch(() => {});
+});
+// Check mode: the shown main section's share of the window's width, and whether the sidebar fits
+// without scrolling, for mac/test/visual.sh.
+function measure() {
+  const shown = [...pageBox.children].find((c) => c !== sidebarBox && c.offsetWidth > 0);
+  if (shown) pageBox.dataset.mainShare = (shown.offsetWidth / innerWidth).toFixed(3);
+  sidebarBox.dataset.shown = sidebarBox.offsetWidth > 0 ? "1" : "0";
+  sidebarBox.dataset.fits = sidebarFits() ? "1" : "0";
+}
+
+setView(params.get("view") || storedView(), false);
+viewSwitch.addEventListener("click", switchView);
+setInterval(() => { if (lastStatus && detailed()) drawSessions(lastStatus); }, 60000);  // run times
+
+const statusStream = new EventSource("/status-events");
+let hadPage = false, hadStatus = false;
+statusStream.onopen = () => markReply(true);   // a restarted server knows no edge
+statusStream.onmessage = (event) => {
+  let data = {};
+  try { data = JSON.parse(event.data); } catch (e) {}
+  if (typeof data.page === "string") {
+    pageBox.dataset.page = data.page;   // the desk layout's; the phone layout's views ignore it (decision 13)
+    hadPage = true;
+    if (once) measure();
+    if (data.page === "reply" && !phone.matches) {
+      replyBody.focus({ preventScroll: true });
+      scrollReplyToTop();
+    }
+  }
+  if (data.scroll === "up" || data.scroll === "down") scrollReply(data.scroll);
+  if (data.step === "up" || data.step === "down") stepView(data.step);
+  if (data.status) {
+    drawStatus(data.status);
+    hadStatus = true;
+  }
+  if (once && hadPage && hadStatus) statusStream.close();
+};
+
+// ArrowUp and ArrowDown ask for the next page; the stream's page event shows it, so the window and
+// the D-pad always agree. A key held down sends once.
+addEventListener("keydown", (event) => {
+  if (event.key === "v" && !event.repeat && !event.metaKey && !event.ctrlKey && !event.altKey) {
+    switchView();
+    return;
+  }
+  if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+  if (phone.matches) return;   // the phone layout's page moves only by its own touch (decision 13)
+  event.preventDefault();
+  if (event.repeat) return;
+  fetch("/page", { method: "POST", body: event.key === "ArrowUp" ? "up" : "down" }).catch(() => {});
+});
+
+// The phone layout's view (specs/mac-visual-mobile.md, decision 15): the one it has swiped to, sent
+// to the server (POST /view) whenever it changes, and "hidden" while the browser is in the background,
+// so in Mac mode the D-pad's left and right scroll this reply only while it is the view in sight
+// (decision 14). The server forgets it when the window's status stream closes, so it is sent again
+// whenever that stream opens. data-view on #page is for the checks.
+const VIEW_OF = { sidebar: "sidebar", visual: "summary", reply: "reply", spoken: "spoken", norow: "norow" };
+let viewSent = null, viewTimer = null;
+function currentView() {
+  if (document.visibilityState === "hidden") return "hidden";
+  let best = null, gap = Infinity;
+  for (const child of pageBox.children) {
+    if (!VIEW_OF[child.id] || child.offsetWidth === 0) continue;
+    const away = Math.abs(child.offsetLeft - pageBox.scrollLeft);
+    if (away < gap) { gap = away; best = child; }
+  }
+  return best ? VIEW_OF[best.id] : null;
+}
+function reportView(force) {
+  if (!phone.matches) {
+    // Out of the phone layout (rotated to landscape, or a window made wider): hidden, once, if a
+    // view was sent, so the server stops handing the D-pad to views this layout no longer has.
+    delete pageBox.dataset.view;
+    if (viewSent !== null && viewSent !== "hidden") {
+      viewSent = "hidden";
+      fetch("/view", { method: "POST", body: "hidden", keepalive: true }).catch(() => {});
+    }
+    return;
+  }
+  const view = currentView();
+  if (!view) return;
+  pageBox.dataset.view = view;
+  if (view === viewSent && !force) return;
+  viewSent = view;
+  fetch("/view", { method: "POST", body: view, keepalive: true }).catch(() => {});
+}
+// stepView <up|down>: the D-pad's up or down in Mac mode (decision 14, Curtis's answer (a)): the next
+// view to the right, or the one to the left, wrapping round as the desk's pages do, glided to as a
+// swipe would; the view is reported once it settles.
+function stepView(step) {
+  if (!phone.matches) return;
+  const views = [...pageBox.children].filter((c) => VIEW_OF[c.id] && c.offsetWidth > 0)
+    .sort((a, b) => a.offsetLeft - b.offsetLeft);
+  if (!views.length) return;
+  let at = 0, gap = Infinity;
+  views.forEach((c, i) => { const away = Math.abs(c.offsetLeft - pageBox.scrollLeft); if (away < gap) { gap = away; at = i; } });
+  const next = views[(at + (step === "up" ? 1 : -1) + views.length) % views.length];
+  pageBox.scrollTo({ left: next.offsetLeft, behavior: "smooth" });
+}
+pageBox.addEventListener("scroll", () => {   // a swipe settles; scrollend where the browser has it
+  clearTimeout(viewTimer);
+  viewTimer = setTimeout(() => reportView(false), 150);
+});
+pageBox.addEventListener("scrollend", () => reportView(false));
+document.addEventListener("visibilitychange", () => reportView(true));
+phone.addEventListener("change", () => reportView(true));
+statusStream.addEventListener("open", () => reportView(true));
+reportView(true);
+</script>
+</body>
+</html>

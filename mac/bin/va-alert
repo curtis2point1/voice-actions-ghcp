@@ -1,0 +1,27 @@
+#!/bin/zsh
+# va-alert <zmx session> <text>: the stall watchdog's spoken warning (bin/va-watchdog,
+# specs/archive/copilot-stall-watchdog.md, step 2), through the speech queue as a permission request's
+# (priority 0): never during a take, just after a press or over other speech. It is said in every
+# Copilot tab, voice or not and in front or not, never as a tone (decision 2). Exits 0 once said,
+# 1 when the queue gave up (its cap, VA_QUEUE_PERMISSION_CAP_S, 40 s) or the item ended; the
+# watchdog then tries again at its next poll. Its speak.log line is the queue's, item "stall".
+source ${0:A:h}/../config.sh
+zmodload zsh/datetime
+# common.sh sets these for a hook; this isn't one.
+START=$EPOCHREALTIME ZMX_SESSION=${1:?zmx session}
+text=${2:?text}
+source $VA_MAC/bin/va-queue.sh
+vq_join 0 stall
+trap 'rm -f $VQ_TICKET' EXIT
+trap 'exit 143' TERM HUP INT
+wanted() { true }
+if ! vq_wait ended wanted; then vq_leave $VQ_RESULT; exit 1; fi
+vq_leave spoke
+if ! vq_settle wanted || (( EPOCHREALTIME > START + VA_QUEUE_PERMISSION_CAP_S )); then
+  vq_release
+  vq_leave "gave up"
+  exit 1
+fi
+$VA_MAC/bin/va-speak short "$text" >/dev/null 2>&1
+vq_release
+exit 0

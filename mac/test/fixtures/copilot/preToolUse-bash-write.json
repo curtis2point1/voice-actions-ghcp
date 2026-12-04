@@ -1,0 +1,1 @@
+{"sessionId":"d4e95948-7b4e-48eb-b56b-362911bf9f48","cwd":"/private/tmp/va78-probe/va78probe","toolCallId":"call_kN24rkQUyzxDcsUBJ5OUPJA0","toolName":"bash","toolArgs":{"command":"echo 'bravo two' > /tmp/va78-probe/guarded/shell.txt","description":"Run requested shell command"}}

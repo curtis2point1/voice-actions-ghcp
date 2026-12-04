@@ -1,0 +1,40 @@
+{
+  "about": "Spoken repo names and what matchRepo makes of them, read by VoiceCoreTests (RepoMatchFixtureTests.swift) and the bridge (bridge/src/repos.test.ts), so the bridge's TypeScript copy matches as the listener does (specs/archive/save-to-repo.md, step 3). worktrees: Supacode's main worktrees on 2026-11-15, in its order. expect: the matched folder, tie or miss. The name is matched as its repoKey.",
+  "worktrees": [
+    "%2FUsers%2Fuser%2Fdev%2Fpersonal%2Fai-ops%2F",
+    "%2FUsers%2Fuser%2Fdev%2Fpersonal%2Farch-install%2F",
+    "%2FUsers%2Fuser%2Fdev%2Fpersonal%2Flife-ops%2F",
+    "%2FUsers%2Fuser%2Fdev%2Fpersonal%2Fdotfiles%2F",
+    "%2FUsers%2Fuser%2Fdev%2Fpersonal%2Fgarden-app%2F",
+    "%2FUsers%2Fuser%2Fdev%2Fpersonal%2Fvoice-actions%2F"
+  ],
+  "cases": [
+    { "name": "arch install", "expect": "arch-install" },
+    { "name": "Arch-Install.", "expect": "arch-install" },
+    { "name": "arc install", "expect": "arch-install" },
+    { "name": "ArkInstall", "expect": "arch-install" },
+    { "name": "Arch In Stall", "expect": "arch-install" },
+    { "name": "ark and stall", "expect": "arch-install" },
+    { "name": "AIOps", "expect": "ai-ops" },
+    { "name": "IOPS", "expect": "ai-ops" },
+    { "name": "A.I. ops", "expect": "ai-ops" },
+    { "name": "life ops", "expect": "life-ops" },
+    { "name": "life hops", "expect": "life-ops" },
+    { "name": "Life Ups", "expect": "life-ops" },
+    { "name": "dot files", "expect": "dotfiles" },
+    { "name": "dock files", "expect": "dotfiles" },
+    { "name": "Dotfile", "expect": "dotfiles" },
+    { "name": "garden app", "expect": "garden-app" },
+    { "name": "gordon app", "expect": "garden-app" },
+    { "name": "Garden A.P.", "expect": "garden-app" },
+    { "name": "life files", "expect": "tie" },
+    { "name": "voice actions", "expect": "voice-actions" },
+    { "name": "voice action", "expect": "voice-actions" },
+    { "name": "eye ops", "expect": "tie" },
+    { "name": "DW", "expect": "miss" },
+    { "name": "the settings", "expect": "miss" },
+    { "name": "Sonnet", "expect": "miss" },
+    { "name": "AI", "expect": "miss" },
+    { "name": "", "expect": "miss" }
+  ]
+}

@@ -1,0 +1,516 @@
+#!/bin/zsh
+# va-check: what this Mac still needs for the Mac voice, for setting up a new machine. One line per
+# item: "ok", or "MISSING" with the command that fixes it. It follows this checkout's settings
+# (config.sh and config.local.sh): the agent's own command, and both agents' installs, which stay in
+# place through a switch (specs/archive/mac-agent-switch.md): the agent in use's are counted, the other's are
+# notes (Claude Code's hooks, and a note, never counted, on the shared Claude tree: on claude-config's Mac
+# whether mac/agent-home/claude/ is current with it, checked with bin/va-agent-home claude --check,
+# elsewhere how a cloner installs it; Copilot's hooks file, the Copilot install, checked with
+# bin/va-agent-home copilot --check, and the delegate agents), each skipped when its agent's command
+# isn't on the PATH, and in Copilot mode a note, never counted, on whether settings.json turns on the
+# session and context tools (specs/copilot-session-tools.md, step 4). Only the agents this Mac
+# installs are checked (VA_INSTALL_AGENTS in config.local.sh, specs/agent-names-and-home.md, decision
+# 26), each other one a note; with no such line, as before: the agent in use, and the other when its
+# command is on the PATH. For each checked agent, its ops-voice link (decision 14), under the same
+# side rule; and a note, never counted, on skill-name collisions in the repos the home's projects.json
+# maps (decision 26); and a note, never counted, saying MISSING with the fix when rg, which the
+# knowledge skills' reads run, isn't on the PATH (specs/knowledge-management.md, step 9). Also
+# that the summary model, Y's launcher and the running listener belong to the agent in use, the
+# engine's own needs, a note, never counted, while the speaker guard is on (run/speaker-guard,
+# specs/controller-lock.md), and that the engines fit the agent (decision 8: in Copilot mode no ElevenLabs
+# engine, voice or Scribe; in either, a Kokoro server running when an engine is
+# kokoro, and a note when one runs unneeded). It installs and starts nothing, and writes nothing but what config.sh does for
+# every script (the empty run/voice folder) and, with Claude Code, the request line a running visual
+# summary server adds to run/visual-server.log when asked its status. On a clone that only pulls
+# (VA_PULL_ONLY=1), whether HEAD is bin/va-update's last finished update (specs/archive/mac-updates.md).
+# Copilot's folder is $COPILOT_HOME when set, else ~/.copilot. Run it in a Supacode tab, where
+# Supacode's commands are on the PATH. Exits 1 when anything is missing.
+source ${0:A:h}/../config.sh
+missing=0
+ok() { print -r -- "ok       $1" }
+miss() { print -r -- "MISSING  $1"; print -r -- "         fix: $2"; (( missing += 1 )) }
+note() { print -r -- "         $1" }
+# tool <command> <fix>: a command on the PATH that can run. A link whose target is gone (the zmx
+# link, with Supacode's app missing) is still on the PATH, so it is tested with -x.
+tool() { if [[ -x ${commands[$1]-} ]]; then ok "$1"; else miss "$1" "$2"; fi }
+
+print -r -- "Mac voice in $VA_MAC: agent $VA_AGENT, engine $VA_VOICE_SUMMARY"
+[[ -r $VA_MAC/config.local.sh ]] || note "no config.local.sh, so config.sh's defaults: cp $VA_MAC/config.local.sh.example $VA_MAC/config.local.sh, then edit it"
+
+# The tools every machine needs. The listener runs ffplay from Homebrew's own path.
+tool jq "brew install jq"
+if [[ -x /opt/homebrew/bin/ffplay ]]; then ok ffplay; else miss "ffplay at /opt/homebrew/bin" "brew install ffmpeg"; fi
+tool whisper-cli "brew install whisper-cpp"
+tool swift "xcode-select --install"
+tool supacode "run this in a Supacode tab: the supacode command comes with Supacode"
+tool zmx "ln -sf /Applications/supacode.app/Contents/Resources/zmx/zmx /opt/homebrew/bin/zmx (Supacode's own copy, which isn't on the PATH; -f replaces a link whose target has gone)"
+# rg, which every knowledge skill's read runs (specs/knowledge-management.md, G1 and step 9): a note,
+# never counted, since the voice runs without it; it says MISSING, with the fix, when rg isn't on the PATH.
+if [[ -x ${commands[rg]-} ]]; then note "rg, for the knowledge skills' reads: on the PATH"
+else note "MISSING rg, for the knowledge skills' reads (not counted)"; note "  fix: brew install ripgrep"
+fi
+if [[ -r $VA_WHISPER_MODEL ]]; then ok "the Whisper model"
+else miss "the Whisper model at $VA_WHISPER_MODEL" "put it there, or set VA_WHISPER_MODEL in $VA_MAC/config.local.sh"
+fi
+
+# The listener, built here and no older than its sources.
+built=1
+for binary in va-listen va-record va-output; do [[ -x $VA_MAC/build/release/$binary ]] || built=; done
+sources=($VA_MAC/listener/Sources/**/*.swift(Nom[1]))
+if [[ -z $built ]]; then miss "the listener's build" "$VA_MAC/bin/build"
+elif [[ -n ${sources[1]-} && $sources[1] -nt $VA_MAC/build/release/va-listen ]]; then
+  miss "the listener's build is older than its sources" "stop the listener, then $VA_MAC/bin/build"
+else ok "the listener's build"
+fi
+
+# The last update, on a clone that only pulls (VA_PULL_ONLY=1, specs/archive/mac-updates.md): bin/va-update's
+# refs/va/installed against HEAD. VA_INSTALLING, set by va-update while it installs, stands in for the
+# ref. Not shown on the Mac where fixes are made, which va-update never updates.
+if [[ ${VA_PULL_ONLY-} == 1 ]] && head=$(git -C $VA_REPO rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null); then
+  if [[ -n ${VA_INSTALLING-} ]]; then installed=$(git -C $VA_REPO rev-parse -q --verify "$VA_INSTALLING^{commit}" 2>/dev/null)
+  else installed=$(git -C $VA_REPO rev-parse -q --verify 'refs/va/installed^{commit}' 2>/dev/null)
+  fi
+  if [[ -z $installed && -z ${VA_INSTALLING-} ]]; then
+    note "no update recorded; the first $VA_MAC/bin/va-update apply records one"
+  elif [[ $installed == $head ]]; then ok "the last update: voice-actions $(git -C $VA_REPO rev-parse --short $head)"
+  else
+    miss "the clone is at $(git -C $VA_REPO rev-parse --short $head), the last finished update at ${${installed:+$(git -C $VA_REPO rev-parse --short $installed)}:-$VA_INSTALLING}" \
+      "$VA_MAC/bin/va-update, then $VA_MAC/bin/va-update apply"
+  fi
+fi
+
+# Both agents' installs, which live outside the repo and stay installed through a switch
+# (specs/archive/mac-agent-switch.md, decision 3). side <agent> ok|miss <what> [<fix>]: for the agent in use,
+# ok or MISSING, counted; for the other agent, a note with its fix, never counted.
+side() {
+  if [[ $1 == $VA_AGENT ]]; then
+    if [[ $2 == ok ]]; then ok "$3"; else miss "$3" "$4"; fi
+  elif [[ $2 == ok ]]; then note "$3 (the other agent's)"
+  else note "$3 (the other agent's, not counted)"; note "fix: $4"
+  fi
+}
+# The agents this Mac installs (specs/agent-names-and-home.md, decision 26; config.sh's
+# VA_INSTALL_AGENTS). chosen <agent>: whether its installs are checked: the agent in use always; the
+# other when VA_INSTALL_AGENTS names it, or, with no such line, when its command is on the PATH (as
+# before the choice). unchosen <agent> <name>: the note for one that isn't checked.
+chosen() {
+  [[ $1 == $VA_AGENT ]] && return 0
+  if (( ${+VA_INSTALL_AGENTS} )); then (( ${VA_INSTALL_AGENTS[(Ie)$1]} ))
+  else (( $+commands[$1] ))
+  fi
+}
+unchosen() {
+  if (( ${+VA_INSTALL_AGENTS} )); then note "$2 isn't among this Mac's agents (VA_INSTALL_AGENTS=($VA_INSTALL_AGENTS)), so its installs aren't checked"
+  else note "$2 isn't on the PATH, so its installs aren't checked"
+  fi
+}
+if (( ! ${+VA_INSTALL_AGENTS} )); then
+  note "the agents this Mac installs aren't recorded: add VA_INSTALL_AGENTS=(claude), (copilot) or (claude copilot) to $VA_MAC/config.local.sh (mac/ONBOARDING.md, step 4)"
+fi
+# The main checkout, which the ops-voice links name (decision 14): the parent of the git common dir,
+# right in a worktree and a plain clone alike; this checkout when it isn't a git repo.
+common=$(git --no-optional-locks -C $VA_REPO rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+main=$VA_REPO; [[ -n $common ]] && main=${common:h}
+voice_skill=$main/mac/ops-voice
+# voice_link <agent> <link> <shown as> <fix>: the ops-voice skill linked into an agent's user skills
+# folder (decisions 12 and 14), a symlink to the main checkout's mac/ops-voice, under side's rule.
+voice_link() {
+  local l=$2 shown=$3 fix=$4
+  if [[ -L $l && ! -r $l/SKILL.md ]]; then side $1 miss "the ops-voice link $shown is broken (to $(readlink $l))" "$fix"
+  elif [[ -L $l && ${l:A} != ${voice_skill:A} ]]; then side $1 miss "the ops-voice link $shown points at $(readlink $l), not $voice_skill" "$fix"
+  elif [[ -L $l ]]; then side $1 ok "the ops-voice link $shown: $voice_skill"
+  elif [[ -e $l ]]; then side $1 miss "$shown is not a link to $voice_skill" "move it away, then $fix"
+  else side $1 miss "the ops-voice link $shown: missing" "$fix"
+  fi
+}
+# The agent's own command.
+if [[ $VA_AGENT == copilot ]]; then tool copilot "install GitHub Copilot CLI and log in"
+else tool claude "install Claude Code and log in"
+fi
+# Claude Code's hooks, in ~/.claude/settings.json, each compared with hooks/settings.json's by event,
+# matcher, type, command, timeout and async (bin/va-check-hooks.jq). The agent in use's installs are
+# checked whether or not its command is on the PATH (tool, above, says when it isn't); the other's only
+# when it is.
+if chosen claude; then
+  install="run /ops-voice setup hooks in a Claude Code session (until the ops-voice link exists, ask it to read $voice_skill/SKILL.md and follow its \"Claude Code hooks\"), which shows the change to ~/.claude/settings.json and writes it after your yes"
+  if ! differ=(${(f)"$(jq -r -f $VA_MAC/bin/va-check-hooks.jq --arg hooks $VA_MAC/hooks/ \
+      --slurpfile want $VA_MAC/hooks/settings.json ~/.claude/settings.json 2>/dev/null)"}); then
+    side claude miss "~/.claude/settings.json, read as JSON with jq" "$install"
+  elif (( ${#differ} )); then side claude miss "Claude Code hooks missing or different in ~/.claude/settings.json: ${(j:, :)differ}" "$install"
+  else side claude ok "the Claude Code hooks: current"
+  fi
+  # The shared Claude catalog, mac/agent-home/claude/, a distribution copy exported from claude-config
+  # (specs/shared-claude-catalog.md, decisions 8 and 12): a note, never counted. When ~/.claude holds
+  # the commit the tree's newest Claude-config: trailer names, it is claude-config, and
+  # bin/va-agent-home claude --check says whether the tree is current with it; otherwise this is a
+  # cloner's Mac, and the note says how to install the tree if wanted.
+  copied=$(git --no-optional-locks -C $VA_REPO log --format='%(trailers:key=Claude-config,valueonly)' \
+    -- mac/agent-home/claude/ 2>/dev/null | grep -m1 -E '^[0-9a-f]{40}$')
+  if [[ -n $copied ]] && git --no-optional-locks -C $HOME/.claude cat-file -e "$copied^{commit}" 2>/dev/null; then
+    master=$(git --no-optional-locks -C $HOME/.claude rev-parse --short HEAD 2>/dev/null)
+    out=$($VA_MAC/bin/va-agent-home claude --check --target $HOME/.claude 2>&1)
+    if (( ! $? )); then note "the Claude tree: current with claude-config $master"
+    else
+      note "mac/agent-home/claude/ is behind or differs from claude-config $master (not counted):"
+      lines=("${(@f)out}")
+      for line in "${(@)lines[1,5]}"; do note "  $line"; done
+      note "fix: $VA_MAC/bin/va-agent-home claude, then read the staged diff and commit it (mac/agent-home/README.md)"
+    fi
+  else
+    note "the Claude catalog (mac/agent-home/claude/) is a distribution copy of Curtis's coordinator files; to install it if wanted: /ops-voice setup catalog in a Claude Code session (until the ops-voice link exists, ask it to read $voice_skill/catalog.md and follow it)"
+  fi
+  voice_link claude $HOME/.claude/skills/ops-voice "~/.claude/skills/ops-voice" \
+    "in a Claude Code session, read $voice_skill/catalog.md and run its part \"The ops-voice link\" (once linked, /ops-voice setup catalog runs it)"
+else unchosen claude "Claude Code"
+fi
+# Copilot's: the hooks file, the Copilot tree's files, mac/agent-home/copilot/ (with this Mac's model,
+# VA_COPILOT_MODEL, decision 9) and the agents the coordinator delegates to.
+if chosen copilot; then
+  # Copilot's own folder, $COPILOT_HOME when set (as va-agent-home and va-update use), else ~/.copilot.
+  ch=${COPILOT_HOME:-$HOME/.copilot} chs=${COPILOT_HOME:-'~/.copilot'}
+  hooks=$ch/hooks/voice.json
+  install="mkdir -p $chs/hooks && $VA_MAC/bin/va-hooks copilot > $chs/hooks/voice.json, then restart open Copilot sessions"
+  if [[ ! -r $hooks ]]; then side copilot miss "the Copilot hooks file $chs/hooks/voice.json: not installed" "$install"
+  elif (( $+commands[jq] )) && ! diff -q <($VA_MAC/bin/va-hooks copilot) $hooks >/dev/null; then
+    side copilot miss "$chs/hooks/voice.json is stale: not this checkout's current hooks" "$install"
+  else side copilot ok "the Copilot hooks file: current"
+  fi
+  check=(copilot --check --target $ch)
+  [[ -n $VA_COPILOT_MODEL ]] && check+=(--model $VA_COPILOT_MODEL)
+  out=$($VA_MAC/bin/va-agent-home $check 2>&1)
+  if (( ! $? )); then side copilot ok "the Copilot install in $chs: current${VA_COPILOT_MODEL:+, model $VA_COPILOT_MODEL}"
+  else
+    side copilot miss "the Copilot install in $chs is stale: not this checkout's mac/agent-home/copilot/${VA_COPILOT_MODEL:+ with model $VA_COPILOT_MODEL}" \
+      "$VA_MAC/bin/va-agent-home copilot${VA_COPILOT_MODEL:+ --model $VA_COPILOT_MODEL}, from the main checkout (README, \"The coordinator's files\")"
+    lines=("${(@f)out}")
+    for line in "${(@)lines[1,5]}"; do note "  $line"; done
+  fi
+  voice_link copilot $ch/skills/ops-voice "$chs/skills/ops-voice" "$main/mac/bin/va-agent-home copilot, from the main checkout"
+  delegates=($ch/agents/*.agent.md(N:t:r:r))
+  # Neither the coordinator nor the talk agent is a delegate (specs/talk-mode.md). Until the fd-
+  # leftovers are deleted by hand (specs/one-instruction-set.md, decision 11), they count as delegates.
+  delegates=(${delegates:#($VA_COPILOT_COORDINATOR_AGENT|$VA_COPILOT_TALK_AGENT)})
+  if (( $#delegates )); then side copilot ok "the coordinator's delegate agents: $delegates"
+  else
+    side copilot miss "no agent in $chs/agents/ besides $VA_COPILOT_COORDINATOR_AGENT and $VA_COPILOT_TALK_AGENT, so the Copilot coordinator can't delegate" \
+      "install the delegate agents (README, Copilot CLI, \"Switching this Mac\")"
+  fi
+  # The session and context tools (specs/copilot-session-tools.md, step 4): in Copilot mode a note,
+  # never counted, on whether settings.json turns on decision 5's settings. They are Curtis's to set by
+  # hand (decision 5), so nothing here writes the file, and the Copilot files fall back to subagents and
+  # the recap's on-screen line without them (decision 8). The file is read with jq alone, for those
+  # keys; each one not true is named. -n with input, so an empty file fails as unreadable.
+  if [[ $VA_AGENT == copilot ]]; then
+    tools=$chs/settings.json
+    if [[ ! -r $ch/settings.json ]] || ! off=$(jq -rn 'input as $s
+      | [["sessionManagementTools","enabled"], ["sessionManagementTools","list"], ["sessionManagementTools","create"],
+         ["sessionManagementTools","message"], ["sessionManagementTools","close"], ["contextManagementTools"],
+         ["subagents","contextManagementTools"]]
+      | map(. as $p | select((try ($s | getpath($p)) catch null) != true) | join("."))[]' $ch/settings.json 2>/dev/null); then
+      note "the session and context tools (optional): not checked, no readable JSON in $tools"
+      off=unread
+    elif [[ -z $off ]]; then note "the session and context tools: on in $tools"
+    else note "the session and context tools (optional): not all on in $tools, off: ${(j:, :)${(f)off}}"
+    fi
+    [[ -z $off ]] ||
+      note "  fix, by hand (Curtis's, mac/ONBOARDING.md step 8): in $tools set sessionManagementTools' enabled, list, create, message and close, contextManagementTools and subagents.contextManagementTools to true; without them the Copilot files fall back to subagents and the talk recap's on-screen line"
+  fi
+else unchosen copilot "Copilot CLI"
+fi
+
+# The home (specs/agent-names-and-home.md, decision 20): the folder the agent in use's home file
+# names (Claude Code's ~/.claude/home.json, Copilot's skills/ops-coordinator/personal-home.json in its
+# folder), else the other's, and its projects.json, the repo map, each entry's path $HOME-relative.
+# Copilot's is read at its old fd-coordinator path where only that one is there, as the home part
+# reads it (specs/one-instruction-set.md, decision 15), until an install copies it to the new path.
+# The skill-name collisions (decision 26), a note, never counted: a skill in a mapped repo's
+# .claude/skills/ or .github/skills/ named like a user-level skill of a checked agent (the repo's wins
+# there), or one name in both of a repo's folders. The user resolves each by hand.
+ch=${COPILOT_HOME:-$HOME/.copilot}
+copilot_home_file=$ch/skills/ops-coordinator/personal-home.json
+[[ ! -e $copilot_home_file && -r $ch/skills/fd-coordinator/personal-home.json ]] &&
+  copilot_home_file=$ch/skills/fd-coordinator/personal-home.json
+home_files=($HOME/.claude/home.json $copilot_home_file)
+[[ $VA_AGENT == copilot ]] && home_files=(${(Oa)home_files})
+home_file= home=
+for f in $home_files; do
+  [[ -r $f ]] || continue
+  home_file=$f home=$(jq -r '.home // empty' $f 2>/dev/null)
+  break
+done
+typeset -A user_skills
+chosen claude && for s in $HOME/.claude/skills/*(-/N:t); do user_skills[$s]="~/.claude/skills/$s"; done
+chosen copilot && for s in $ch/skills/*(-/N:t); do user_skills[$s]="${COPILOT_HOME:-~/.copilot}/skills/$s"; done
+if [[ -n $home && -r $home/projects.json ]]; then
+  collisions=()
+  for entry in ${(f)"$(jq -r '.projects[]? | select(.id and .path) | "\(.id)\t\(.path)"' $home/projects.json 2>/dev/null)"}; do
+    id=${entry%%$'\t'*} p=${entry#*$'\t'}
+    p=${p/#\$HOME/$HOME}; p=${p/#\~/$HOME}
+    [[ -d $p ]] || continue
+    for s in $p/.claude/skills/*(-/N:t); do
+      (( ${+user_skills[$s]} )) && collisions+=("$id's .claude/skills/$s is named like $user_skills[$s]; the repo's wins there")
+      [[ -d $p/.github/skills/$s ]] && collisions+=("$id has $s in both .claude/skills/ and .github/skills/")
+    done
+    for s in $p/.github/skills/*(-/N:t); do
+      (( ${+user_skills[$s]} )) && collisions+=("$id's .github/skills/$s is named like $user_skills[$s]; the repo's wins there")
+    done
+  done
+  if (( $#collisions )); then
+    note "skill-name collisions in the repos $home/projects.json maps (not counted; rename or remove one of each by hand):"
+    for c in $collisions; do note "  $c"; done
+  else note "no skill-name collisions in the repos $home/projects.json maps"
+  fi
+fi
+# The home and the queue's repo map (specs/agent-names-and-home.md, step 10; decision 20): the home
+# file's folder exists and is a git repo; and each repo a queue row in the new Spec form names (the
+# Repo column a projects.json id, the Spec cell the path inside that repo, specs/<name>.md) is mapped
+# there to a path that exists. A row still in the old form, a link relative to the home, resolves
+# without the map, so it is only counted in a note until the coordinator's migration rewrites it.
+# With no home file this Mac has no coordinator queue yet: a note.
+home_fix="$main/mac/bin/va-agent-home home --agent $VA_AGENT --home <path> (mac/agent-home/README.md, \"The home part\"), or point $home_files[1] at the home"
+if [[ -z $home_file ]]; then
+  note "no home file ($home_files[1]), so no coordinator queue here; to set one up: $home_fix"
+elif [[ -z $home ]]; then
+  miss "$home_file names no home" "$home_fix"
+elif [[ ! -d $home ]]; then
+  miss "the home $home, which $home_file names, doesn't exist" "$home_fix"
+elif [[ ${$(git --no-optional-locks -C $home rev-parse --show-toplevel 2>/dev/null):A} != ${home:A} ]]; then
+  miss "the home $home, which $home_file names, isn't a git repo's top" "git -C $home init, or point $home_file at the home"
+else
+  ok "the home: $home"
+  rows=()
+  [[ -r $home/QUEUE.md ]] && rows=(${(f)"$(awk -F'|' '
+    function trim(s) { gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
+    /^\|/ && !/^\|-/ {
+      id = trim($2)
+      if (id !~ /^[A-Z]+-[0-9]+$/) { r = s = 0; for (i = 2; i < NF; i++) { c = trim($i); if (c == "Repo") r = i; if (c == "Spec") s = i }; next }
+      if (r && s) print trim($r) "\t" trim($s)
+    }' $home/QUEUE.md)"})
+  typeset -A named
+  old_form=0
+  for row in $rows; do
+    r=${row%%$'\t'*} s=${row#*$'\t'}
+    if [[ $s == \[*\]\(*\) ]]; then (( old_form += 1 ))
+    elif [[ -n $r && $s == [^[:space:]\[\]\(\)]##.md ]]; then named[$r]=1
+    fi
+  done
+  (( old_form )) && note "$old_form queue rows link their spec in the old form, relative to the home; the queue's migration rewrites them as the path inside the repo (specs/agent-names-and-home.md, step 10)"
+  if (( $#named )); then
+    if [[ ! -r $home/projects.json ]]; then
+      # A note, not counted: a home from before the repo map (an older home until its
+      # move, whose home specs are plain paths) has none, and a counted line would leave that Mac's
+      # va-update apply unrecorded (the tier 4 review, lesser 9).
+      note "no $home/projects.json, the repo map, so the queue's repos aren't checked; the home part writes one (mac/agent-home/README.md, \"The home part\")"
+    else
+      for r in ${(ko)named}; do
+        p=$(jq -r --arg id $r 'first(.projects[]? | select(.id == $id) | .path) // empty' $home/projects.json 2>/dev/null)
+        if [[ -z $p ]]; then
+          miss "the queue names the repo $r, which $home/projects.json doesn't map" "add {\"id\": \"$r\", \"path\": \"\$HOME/<its folder>\"} to its projects"
+        elif [[ ! -d ${${p/#\$HOME/$HOME}/#\~/$HOME} ]]; then
+          miss "$home/projects.json maps $r to $p, which doesn't exist" "clone the repo there, or correct its path in projects.json"
+        else ok "the queue's repo $r: $p"
+        fi
+      done
+    fi
+  fi
+fi
+# The summary call, which runs on the agent in use: each agent's models are its own.
+call="claude -p" model="Claude Code's default model"
+[[ $VA_AGENT == copilot ]] && call="copilot -p" model="Copilot's default model"
+[[ -z $VA_SUMMARY_MODEL ]] || model="model $VA_SUMMARY_MODEL"
+note "the summary call: $call, $model${VA_SUMMARY_EFFORT:+, effort $VA_SUMMARY_EFFORT}"
+if [[ $VA_AGENT == copilot && $VA_SUMMARY_MODEL == (opus|sonnet|haiku|fable|opusplan) ]]; then
+  miss "the summary model $VA_SUMMARY_MODEL is Claude Code's, which copilot -p can't run" "set VA_SUMMARY_MODEL and VA_SUMMARY_EFFORT in the if [[ \$VA_AGENT == copilot ]] block of $VA_MAC/config.local.sh (config.local.sh.example has one)"
+elif [[ $VA_AGENT == claude && $VA_SUMMARY_MODEL == gpt-* ]]; then
+  miss "the summary model $VA_SUMMARY_MODEL is Copilot's, which claude -p can't run" "move VA_SUMMARY_MODEL and VA_SUMMARY_EFFORT into the if [[ \$VA_AGENT == copilot ]] block of $VA_MAC/config.local.sh, so Claude Code gets config.sh's"
+fi
+# Y's new tab types the coordinator launcher, VA_COORDINATOR (va-new), with either agent, so a tab's
+# interactive shell must find it, and it must run the agent in use: an alias's text, or a script's
+# command line. One interactive shell prints what the launcher is, as its last lines, after anything
+# the startup files print, and an end mark, since the substitution drops trailing empty lines.
+launcher=("${(@f)$(zsh -ic 'print -r -- "${$(whence -w -- $1)##*: }"; print -r -- "${aliases[$1]-}"; print -r -- "$(whence -p -- $1)"; print end' va-check $VA_COORDINATOR </dev/null 2>/dev/null)}")
+[[ $#launcher -ge 4 && $launcher[-1] == end ]] || launcher=(none '' '' end)
+kind=$launcher[-4] alias_text=$launcher[-3] script=$launcher[-2]
+runs=other
+if [[ $kind == alias ]]; then
+  [[ $alias_text == [[:space:]]#copilot([[:space:]]*|) ]] && runs=copilot
+  what="an alias for ${alias_text[1,60]}"
+elif [[ $kind == command && -r $script ]]; then
+  grep -qE '^[[:space:]]*(exec[[:space:]]+)?copilot([[:space:]]|$)' $script && runs=copilot
+  what=$script
+else what="a $kind"
+fi
+switching="README, Copilot CLI, \"Switching this Mac\": coo follows VA_AGENT through ~/.zshrc.local; then open a new tab, since a shell reads it at its start"
+coo_runs_coordinator() {   # the launcher's alias text, or its script's text, names --agent <the coordinator agent>
+  local text=$alias_text
+  [[ $kind == command ]] && text=$(<$script)
+  [[ $text == *--agent(=|[[:space:]]##)$VA_COPILOT_COORDINATOR_AGENT([[:space:]]*|) ]]
+}
+if [[ $kind == (|none) ]]; then
+  if [[ $VA_AGENT != copilot && $VA_COORDINATOR == coo ]]; then
+    miss "coo in a tab's shell, for Y's coordinator tab" "install claude-config in ~/.claude, then mkdir -p ~/.local/bin && ln -sf ~/.claude/bin/coo ~/.local/bin/coo, with ~/.local/bin on the PATH"
+  else
+    miss "$VA_COORDINATOR in a tab's shell, for Y's coordinator tab" "define it as an alias in the shell's startup files (~/.zshrc.local) or as a script on the PATH, or set VA_COORDINATOR in $VA_MAC/config.local.sh to the launcher you use"
+  fi
+elif [[ $VA_AGENT == copilot && $runs != copilot ]]; then
+  miss "$VA_COORDINATOR, for Y's coordinator tab, is $what, which doesn't run Copilot" "$switching"
+elif [[ $VA_AGENT != copilot && $runs == copilot ]]; then
+  miss "$VA_COORDINATOR, for Y's coordinator tab, is $what, which runs Copilot" "$switching"
+# In Copilot mode it must also name the coordinator agent, VA_COPILOT_COORDINATOR_AGENT: the hooks know a
+# coordinator by that --agent (common.sh's coordinator_tab), so a coo still on the old fd-coordinator
+# would get no context notice and no handoff (specs/one-instruction-set.md, Watch out for). An alias's
+# text, or a script's whole text, is matched. Talk's alias stays an uncounted note (va_talk_alias_ok).
+elif [[ $VA_AGENT == copilot ]] && ! coo_runs_coordinator; then
+  miss "$VA_COORDINATOR, for Y's coordinator tab, is $what, which doesn't run the coordinator agent, --agent $VA_COPILOT_COORDINATOR_AGENT" \
+    "in its definition (~/.zshrc.local, inside its VA_AGENT=copilot test), make it --agent $VA_COPILOT_COORDINATOR_AGENT; then open a new tab, since a shell reads it at its start"
+else ok "$VA_COORDINATOR, for Y's coordinator tab: $what"
+fi
+# The talk launcher (specs/talk-mode.md, steps 3 and 6). Talk mode is optional (Curtis, 2026-11-18,
+# 11:51; decision 10): a launcher that isn't set up is a note with its fix, never counted, so it fails
+# no install or update. Claude Code: claude-config's ~/.claude/bin/talk, executable, which the opener
+# and va-new --talk run by its path, so no link and no shell lookup (Curtis, 2026-11-18, 12:34;
+# decision 11). Copilot: an alias running copilot with the ops-talk agent, beside coo's, found as Y's
+# launcher is (config.sh's va_talk_probe and va_talk_alias_ok, which va-new --talk shares).
+if [[ $VA_AGENT == copilot ]]; then
+  va_talk_probe
+  case $VA_TALK_KIND in
+    alias) found="an alias for ${VA_TALK_ALIAS[1,60]}" ;;
+    command) found=$VA_TALK_PATH ;;
+    (|none) found=nothing ;;
+    *) found="a $VA_TALK_KIND" ;;
+  esac
+  if va_talk_alias_ok; then
+    ok "talk, for a talk tab: $found"
+  else
+    note "talk, for a talk tab (optional): not set up, as an alias running copilot --agent $VA_COPILOT_TALK_AGENT (found $found)"
+    note "  to set it up: beside coo's alias in ~/.zshrc.local, inside its VA_AGENT=copilot test, alias talk='copilot --disable-builtin-mcps --allow-all --agent $VA_COPILOT_TALK_AGENT', with coo's --model if it has one; then open a new tab"
+  fi
+elif [[ -f ~/.claude/bin/talk && -x ~/.claude/bin/talk ]]; then
+  ok "talk, for a talk tab: ~/.claude/bin/talk"
+else
+  note "talk, for a talk tab (optional): not set up, no executable ~/.claude/bin/talk"
+  note "  to set it up: install claude-config in ~/.claude, whose bin/talk is the talk launcher"
+fi
+
+# The ElevenLabs voice catalog both products read (specs/voice-catalog.md), which config.sh reads at
+# every source: unreadable, or with no offered voice, there are no ElevenLabs names, and eleven
+# speech goes to its fallbacks.
+if (( $#VA_ELEVEN_OFFERED )); then ok "the voice catalog: $#VA_ELEVEN_OFFERED offered voices, $VA_ELEVEN_OFFERED[1] the default"
+else miss "the voice catalog $VA_VOICE_CATALOG (unreadable, or no offered voice)" "git -C $VA_REPO restore shared/voices.txt"
+fi
+# What the engine needs. Every engine falls back to say, which needs nothing.
+case $VA_VOICE_SUMMARY in
+  eleven)
+    if grep -q '^ELEVENLABS_API_KEY=.' ~/.config/voice-actions/env 2>/dev/null; then ok "the ElevenLabs key"
+    else miss "ELEVENLABS_API_KEY in ~/.config/voice-actions/env" "add it there, or use another engine: $VA_MAC/bin/va-engine kokoro"
+    fi
+    # Inworld, ElevenLabs' fallback (specs/inworld-fallback.md), is optional: a note either way.
+    if grep -q '^INWORLD_API_KEY=.' ~/.config/voice-actions/env 2>/dev/null; then
+      note "the Inworld key: ElevenLabs falls back to Inworld ($VA_INWORLD_MODEL, $VA_INWORLD_VOICE), then Kokoro"
+    else
+      note "no INWORLD_API_KEY (optional): ElevenLabs falls back to Kokoro, then say; for Inworld TTS-2 first, add a key from platform.inworld.ai/api-keys to ~/.config/voice-actions/env"
+    fi ;;
+  inworld)
+    # Inworld chosen on purpose (specs/inworld-fallback.md step 13): its key is needed then.
+    if grep -q '^INWORLD_API_KEY=.' ~/.config/voice-actions/env 2>/dev/null; then ok "the Inworld key ($VA_INWORLD_MODEL, $VA_INWORLD_VOICE)"
+    else miss "INWORLD_API_KEY in ~/.config/voice-actions/env, for the inworld engine" "add a key from platform.inworld.ai/api-keys there, or use another engine: $VA_MAC/bin/va-engine kokoro"
+    fi ;;
+  kokoro)
+    tool uv "brew install uv"
+    if [[ -x $(uv tool dir 2>/dev/null)/mlx-audio/bin/python ]]; then ok "mlx-audio (Kokoro)"
+    else
+      miss "the mlx-audio uv tool (Kokoro)" "uv tool install --force --python 3.12 mlx-audio --with 'misaki[en]' --with 'en_core_web_sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl'"
+    fi
+    voice=(${HF_HOME:-$HOME/.cache/huggingface}/hub/models--${VA_KOKORO_MODEL//\//--}/snapshots/*/voices/$VA_KOKORO_VOICE.safetensors(N))
+    if (( ${#voice} )); then ok "the Kokoro model and the voice $VA_KOKORO_VOICE"
+    else
+      miss "the Kokoro model (about 340 MB, downloaded once)" "$VA_MAC/bin/va-tts-server start"
+      note "if it prints \"didn't start\", the download is still going: run $VA_MAC/bin/va-tts-server status until it prints running"
+    fi ;;
+esac
+# The engines follow the agent (specs/archive/mac-agent-switch.md, decision 8): Copilot mode speaks and hears
+# as a Mac speaking locally does, so nothing there may need it.
+if [[ $VA_AGENT == copilot ]]; then
+  if [[ $VA_VOICE_SUMMARY == eleven || $VA_VOICE_SHORT == eleven ]]; then
+    miss "speech through ElevenLabs in Copilot mode (summary $VA_VOICE_SUMMARY, short $VA_VOICE_SHORT), which local speech can't play" "$VA_MAC/bin/va-engine kokoro"
+  fi
+  # No transcription check: this Mac's Copilot mode transcribes with Scribe on purpose
+  # (specs/scribe-stt.md D19), and a Copilot Mac keeps config.sh's default, whisper.
+  eleven=()
+  for v in $VA_VOICE_FAVORITES; do (( ${+VA_ELEVEN_VOICES[$v]} )) && eleven+=("favorites $v"); done
+  for p in ${(k)VA_PERSONA_VOICES}; do (( ${+VA_ELEVEN_VOICES[$VA_PERSONA_VOICES[$p]]} )) && eleven+=("$p $VA_PERSONA_VOICES[$p]"); done
+  if (( $#eleven )); then
+    miss "ElevenLabs voices in Copilot mode, which local speech can't play: ${(j:, :)eleven}" "VA_PERSONA_VOICES_COPILOT[<persona>]=<Kokoro name> or VA_VOICE_FAVORITES_COPILOT=(…) in $VA_MAC/config.local.sh (names from VA_KOKORO_VOICES, say, kokoro)"
+  fi
+fi
+# The Kokoro server runs when an engine is kokoro, and isn't needed otherwise.
+kokoro_state=$($VA_MAC/bin/va-tts-server status 2>/dev/null)
+if [[ $VA_VOICE_SUMMARY == kokoro || $VA_VOICE_SHORT == kokoro ]]; then
+  if [[ $kokoro_state == (running|starting) ]]; then ok "the Kokoro server: $kokoro_state"
+  else miss "the Kokoro server isn't running" "$VA_MAC/bin/va-tts-server start"
+  fi
+elif [[ $kokoro_state == (running|starting) ]] && va_eleven_trouble; then
+  note "the Kokoro server is $kokoro_state: kept for the ElevenLabs trouble window until $(strftime %H:%M:%S $REPLY)"
+elif [[ $kokoro_state == (running|starting) ]]; then
+  note "the Kokoro server is $kokoro_state: not needed in this mode; the listener's next start stops it"
+fi
+
+# The transcription engine (VA_STT_ENGINE): scribe (Realtime) and scribe-batch (Scribe v3 after the
+# release) need the ElevenLabs key; without it every take falls back to Whisper, which works, so it is
+# MISSING only to say why Scribe never transcribes.
+if [[ $VA_STT_ENGINE == (scribe|scribe-batch) ]]; then
+  stt_model=$VA_SCRIBE_MODEL
+  [[ $VA_STT_ENGINE == scribe-batch ]] && stt_model=scribe_v3
+  if va_eleven_key; then ok "the ElevenLabs key, for Scribe transcription ($stt_model)"
+  else miss "ELEVENLABS_API_KEY in ~/.config/voice-actions/env, for VA_STT_ENGINE=$VA_STT_ENGINE" "add it there, or set VA_STT_ENGINE=whisper in $VA_MAC/config.local.sh"
+  fi
+else
+  ok "transcription: Whisper (VA_STT_ENGINE=$VA_STT_ENGINE)"
+fi
+
+# The controller, as Bluetooth lists it, connected or not.
+if system_profiler SPBluetoothDataType 2>/dev/null | grep -q 8BitDo; then ok "an 8BitDo controller is paired"
+else miss "no 8BitDo controller is paired" "hold Select on the Zero 2 for 3 s, then pair it in System Settings, Bluetooth ($VA_REPO/controller/README.md)"
+fi
+
+if pgrep -f "$VA_MAC/build/release/va-listen\$|$VA_MAC/bin/va-keep" >/dev/null; then
+  ok "the listener is running"
+  # The agent it started with (bin/va-listen writes it): it reads VA_AGENT only at its start.
+  ran=; [[ -r $VA_RUN/listener-agent ]] && ran=$(<$VA_RUN/listener-agent)
+  if [[ $ran == $VA_AGENT ]]; then ok "the listener runs $VA_AGENT"
+  else
+    miss "the listener runs ${ran:-an agent it didn't record (started before it recorded one)}, not $VA_AGENT" \
+      "restart the listener: /ops-voice stop, then $VA_MAC/bin/va-start"
+  fi
+else miss "the listener isn't running" "$VA_MAC/bin/va-start"
+fi
+# The speaker guard (specs/controller-lock.md, D6): a note, never counted, so va-update apply doesn't
+# fail on a Mac whose headset has dropped. Only the listener removes the file.
+if [[ -e $VA_RUN/speaker-guard ]]; then
+  note "the speaker guard is on ($VA_RUN/speaker-guard): the headset dropped, so no speech plays on this Mac's output; with the listener running, Select and Start held 1 s unlocks and plays it here, or reconnect the headset; with none, the listener's start on a headset removes it"
+fi
+
+# The Copilot stall watchdog (specs/archive/copilot-stall-watchdog.md), in Copilot mode, listener or not: a
+# live pid in run/watchdog.pid, as va-stop finds it. Up to 2 s for it, since va-update runs this right
+# after va-start, before a new watchdog has written its pid.
+if [[ $VA_AGENT == copilot ]]; then
+  watchdog_up() {
+    local pid
+    [[ -r $VA_RUN/watchdog.pid ]] && pid=$(<$VA_RUN/watchdog.pid) 2>/dev/null
+    [[ $pid == <-> ]] && [[ $(ps -o args= -p $pid 2>/dev/null) == *" -I $VA_MAC/bin/va-watchdog" ]]
+  }
+  up=
+  repeat 20; do watchdog_up && { up=1; break }; sleep 0.1; done
+  if [[ -n $up ]]; then ok "the stall watchdog is running"
+  else miss "the stall watchdog isn't running" "$VA_MAC/bin/va-start"
+  fi
+fi
+
+# The visual summary's window server, with either agent.
+if $VA_MAC/bin/va-visual-server status >/dev/null 2>&1; then ok "the visual summary server is running"
+else miss "the visual summary server isn't running" "$VA_MAC/bin/va-visual-server start"
+fi
+
+print -r -- "By hand: Supacode needs Microphone access (System Settings, Privacy & Security, Microphone)."
+if (( missing )); then print -r -- "$missing missing."; exit 1; fi
+print -r -- "Nothing missing."

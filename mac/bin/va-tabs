@@ -1,0 +1,434 @@
+#!/usr/bin/python3 -I
+"""va-tabs: the open agent tabs, and going to one by name (specs/archive/mac-tab-by-voice.md).
+
+  va-tabs list [--json]                      every Claude Code or Copilot tab in every worktree
+  va-tabs go <words... | tab ID> [--dry]
+
+list prints one line a tab, tab-separated: name, state (working, idle, waiting or nothing), place
+(repo, or repo / worktree folder), tab ID and "this tab" on the asking session's own (ZMX_SESSION).
+The rows are the visual window's sidebar rows (mac/visual/status.py's build_sidebar), in Supacode's
+order (worktree list order, then tab order; it passes no recent tabs), with Copilot's tabs added.
+
+go matches the words: a tab ID exactly, else a name equal to them (case, spaces and punctuation
+ignored), with any tab of that name and a trailing number ("X 2", a handoff's next tab), else, without "the", "tab" and "tabs", a name equal to them or the names holding every
+word (spaces in the name ignored too). One match: with --dry
+it prints the tab, the wait and the supacode commands and focuses nothing; without, it returns at
+once and a detached waiter focuses the tab once the asking voice tab's own reply has been spoken
+(decision 3), only while the asking tab is still in front, and not at all after a take, a press
+that stopped or paused that reply, or the cap. Exits: 0 done or scheduled, 2 usage, 3 no match
+(the list printed), 4 several (the candidates printed), 5 refused in a background session, 6
+Supacode didn't answer or the focus failed.
+
+Standard library only, on /usr/bin/python3 -I (3.9). Read-only except the focus and run/tabs.log.
+Tested by mac/test/va-tabs.sh.
+"""
+import glob
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+MAC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(MAC, "visual"))   # -I leaves it off sys.path
+import status  # noqa: E402
+
+RUN = os.environ.get("VA_RUN") or os.path.join(MAC, "run")   # one in the environment wins, as config.sh
+COPILOT_HOME = os.environ.get("COPILOT_HOME") or os.path.join(os.path.expanduser("~"), ".copilot")
+POLL_S = float(os.environ.get("VA_TABS_POLL_S") or 0.5)
+SPEECH_WAIT_S = float(os.environ.get("VA_TABS_SPEECH_WAIT_S") or 180)
+TAB_ID = re.compile(r"[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\Z")
+CLOCK = re.compile(r"(\d\d):(\d\d):(\d\d)\Z")
+STATES = {"busy": "working", "idle": "idle", "waiting": "waiting"}
+USAGE = "usage: va-tabs list [--json] | va-tabs go <words... | tab ID> [--dry]"
+
+
+def output(args, timeout=3):
+    """A command's output, or "" when it fails or takes longer than timeout seconds."""
+    try:
+        out = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             universal_newlines=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+        return ""
+    return out.stdout if out.returncode == 0 else ""
+
+
+def read(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def asking_session():
+    """The asking session's zmx session (supa-<tab id>), or None outside a tab or in a background
+    session (claude --bg), whose ZMX_SESSION is a stale tab's."""
+    if os.environ.get("CLAUDE_JOB_DIR"):
+        return None
+    return os.environ.get("ZMX_SESSION") or None
+
+
+def mac_agent():
+    """This Mac's agent, VA_AGENT, as config.sh (and config.local.sh) set it: claude or copilot."""
+    agent = output(["/bin/zsh", "-f", "-c", 'source "$1" >/dev/null 2>&1; print -r -- $VA_AGENT', "va-tabs",
+                    os.path.join(MAC, "config.sh")]).strip()
+    return "copilot" if agent == "copilot" else "claude"
+
+
+def yaml_value(text, key):
+    """A top-level `key:` line's value in a workspace.yaml, unquoted as copilotTitle does, or None."""
+    for line in (text or "").splitlines():
+        if line.startswith(key + ":"):
+            value = line[len(key) + 1:].strip()
+            if len(value) > 1 and value[0] in "\"'" and value[-1] == value[0]:
+                quote, value = value[0], value[1:-1]
+                value = value.replace('\\"', '"').replace("\\\\", "\\") if quote == '"' else value.replace("''", "'")
+            return value or None
+    return None
+
+
+def candidates(zmx_pids, parents):
+    """[(zmx session, hops, agent order, entry)]: each interactive Claude Code session from `claude
+    agents --json`, and each live Copilot process holding a session's lock file, under a tab."""
+    found = []
+    for entry in status.parse_agents(output(["claude", "agents", "--json"], 5)) or []:
+        if entry.get("kind") == "interactive":
+            tab, hops = status.tab_hops(entry.get("pid"), zmx_pids, parents)
+            if tab is not None:
+                found.append((tab, hops, 0, dict(entry, agent="claude")))
+    for lock in glob.glob(os.path.join(glob.escape(COPILOT_HOME), "session-state", "*", "inuse.*.lock")):
+        pid = os.path.basename(lock)[len("inuse."):-len(".lock")]
+        if not pid.isdigit() or not alive(int(pid)):
+            continue
+        tab, hops = status.tab_hops(int(pid), zmx_pids, parents)
+        if tab is None:
+            continue
+        folder = os.path.dirname(lock)
+        workspace = read(os.path.join(folder, "workspace.yaml"))
+        try:
+            state = json.loads(read(os.path.join(RUN, "copilot-sessions", pid + ".json")) or "null")
+        except ValueError:
+            state = None
+        state = state if isinstance(state, dict) else {}
+        found.append((tab, hops, 1, {"agent": "copilot", "name": yaml_value(workspace, "name"),
+                                     "status": state.get("status"),
+                                     "cwd": state.get("cwd") or yaml_value(workspace, "cwd")}))
+    return found
+
+
+def tab_sessions(found):
+    """{zmx session: entry}: of several under one tab, the one nearest its zmx pid, Claude Code on a tie."""
+    best = {}
+    for order, (tab, hops, agent, entry) in enumerate(found):
+        key = (hops, agent, order)
+        if tab not in best or key < best[tab][0]:
+            best[tab] = (key, entry)
+    return {tab: entry for tab, (key, entry) in best.items()}
+
+
+def layout():
+    """(repo IDs, worktree IDs, {worktree ID: its tab IDs}), or None when Supacode didn't answer."""
+    repos = status.parse_ids(output(["supacode", "repo", "list"]))
+    worktrees = status.parse_ids(output(["supacode", "worktree", "list", "--not-archived"]))
+    if not worktrees:
+        return None
+    return repos, worktrees, {w: status.parse_ids(output(["supacode", "tab", "list", "-w", w])) for w in worktrees}
+
+
+def tab_rows():
+    """The tabs, in Supacode's order: [{name, state, repo, worktree, worktree_id, tab, session, agent}],
+    or None when Supacode didn't answer."""
+    found = layout()
+    if found is None:
+        return None
+    repos, worktrees, tabs = found
+    zmx_pids = status.parse_zmx_list(output(["zmx", "list"]))
+    parents = status.parse_ps(output(["ps", "-axo", "pid=,ppid="]))
+    sessions = tab_sessions(candidates(zmx_pids, parents))
+    worktree_of = {tab.upper(): w for w, ids in tabs.items() for tab in ids}
+    repo_paths = [status.id_path(r) for r in repos]
+    rows = []
+    for row in status.build_sidebar(repos, worktrees, tabs, sessions, None, time.time()):
+        worktree = worktree_of.get(row["tab"].upper())
+        path = status.id_path(worktree or "")
+        owners = [p for p in repo_paths if path.startswith(p)]
+        folder = status.folder_name(path) if worktree and (not owners or max(owners, key=len) != path) else None
+        rows.append({"name": row["name"], "state": STATES.get(row["status"], ""), "repo": row["repo"],
+                     "worktree": folder, "worktree_id": worktree, "tab": row["tab"],
+                     "session": row["session"], "agent": sessions[row["session"]].get("agent")})
+    return rows
+
+
+def place(row):
+    return row["repo"] + (" / " + row["worktree"] if row["worktree"] else "")
+
+
+def line(row, asking):
+    cells = [row["name"], row["state"], place(row), row["tab"]]
+    if row["session"] == asking:
+        cells.append("this tab")
+    return "\t".join(cells)
+
+
+FILLER = {"the", "tab", "tabs"}   # "the Copilot tab" asks for Copilot
+
+
+def words(text):
+    return re.sub(r"[^0-9a-z]+", " ", (text or "").lower()).split()
+
+
+def match(rows, query):
+    """The rows the query names (decision 2): a tab ID exactly, else names equal to it (case, spaces
+    and punctuation ignored), each with the tabs of the same name and a trailing number ("X 2", a
+    handoff's next tab), else names holding every word of it."""
+    if len(query) == 1 and TAB_ID.match(query[0]):
+        same = [r for r in rows if r["tab"].lower() == query[0].lower()]
+        if same:
+            return same
+
+    def named(name, target):   # "X", or "X 2" for X
+        found = words(name)
+        return "".join(found) == target or (len(found) > 1 and found[-1].isdigit() and "".join(found[:-1]) == target)
+    wanted = words(" ".join(query))
+    if not wanted:
+        return []
+    exact = [r for r in rows if named(r["name"], "".join(wanted))]
+    if exact:
+        return exact
+    wanted = [w for w in wanted if w not in FILLER] or wanted
+    exact = [r for r in rows if named(r["name"], "".join(wanted))]
+    if exact:
+        return exact
+
+    def holds(name, word):   # "copilot" is in "Co-pilot test" too
+        return word in " ".join(words(name)) or word in "".join(words(name))
+    return [r for r in rows if all(holds(r["name"], w) for w in wanted)]
+
+
+def focus_commands(row, front_worktree):
+    """The listener's D-pad focus: the worktree first only when it isn't the one in front."""
+    commands = [] if front_worktree == row["worktree_id"] else [["supacode", "worktree", "focus", "-w", row["worktree_id"]]]
+    return commands + [["supacode", "tab", "focus", "-w", row["worktree_id"], "-t", row["tab"]]]
+
+
+def front_worktree():
+    return (status.parse_ids(output(["supacode", "worktree", "list", "-f"])) or [None])[0]
+
+
+def front_session():
+    return status.tab_session((status.parse_ids(output(["supacode", "tab", "list", "-f"])) or [None])[0])
+
+
+def voice_tab(row, agent):
+    """Whether the asking tab's reply will be spoken: it runs this Mac's agent (the other's hooks
+    exit at once, hooks/common.sh) and, as common.sh decides, has a voice mark, or the voice switch
+    is on and it is a Supacode tab."""
+    session = row["session"]
+    return row["agent"] == agent and (os.path.exists(os.path.join(RUN, "voice", session)) or
+                                      (os.path.exists(os.path.join(RUN, "voice-on")) and session.startswith("supa-")))
+
+
+def log(fields):
+    try:
+        with open(os.path.join(RUN, "tabs.log"), "a", encoding="utf-8") as f:
+            f.write(json.dumps(dict({"at": time.strftime("%H:%M:%S")}, **fields)) + "\n")
+    except OSError:
+        pass
+
+
+def day_seconds(clock):
+    """Seconds into the day of an HH:MM:SS, or None."""
+    found = CLOCK.match(clock or "")
+    return int(found.group(1)) * 3600 + int(found.group(2)) * 60 + int(found.group(3)) if found else None
+
+
+def started_since(clock, since):
+    """Whether HH:MM:SS is at or after since (seconds into the day), across midnight too."""
+    at = day_seconds(clock)
+    return at is not None and (at - since) % 86400 < 43200
+
+
+def take_live():
+    """A take records or delivers: the listener's run/recording, with its pid running (bin/va-queue.sh)."""
+    try:
+        marker = json.loads(read(os.path.join(RUN, "recording")) or "null")
+    except ValueError:
+        return False
+    pid = marker.get("pid") if isinstance(marker, dict) else None
+    return isinstance(pid, int) and not isinstance(pid, bool) and alive(pid)
+
+
+def speech_step(entry, session, since, spoke):
+    """One run/speak.log line's meaning for the asking tab's reply, or None for none. This turn's
+    Stop hook's queue line (bin/va-queue.sh's vq_leave) is the tab's first "spoke" or "tone" line
+    queued at or after since: an older turn's hook, still queued or speaking, was queued before
+    since and played before this one (the queue lock), and a later turn's hook can't log either
+    first, since its ticket sorts after this one's and both are logged holding the lock. A later
+    hook can log its other results (quiet, reply waiting, replaced, dropped) before this turn's line,
+    so those don't count (ready test round 2). After "spoke", the tab's va-speak summary line says
+    how the speech ended."""
+    if not isinstance(entry, dict) or entry.get("session") != session:
+        return None
+    if not spoke:
+        if entry.get("kind") == "queue" and entry.get("item") == "summary" and started_since(entry.get("queued_at"), since):
+            return {"spoke": "spoke", "tone": "queue tone"}.get(entry.get("result"))
+        return None
+    if entry.get("kind") == "summary" and entry.get("result") in ("done", "stopped", "paused"):
+        return {"done": "heard", "stopped": "speech stopped", "paused": "speech paused"}[entry["result"]]
+    return None
+
+
+def wait_for_speech(session, offset, since, cap):
+    """Waits for the asking tab's reply to be spoken, from run/speak.log after offset: "heard",
+    "queue tone" (its tab wasn't in front), "speech stopped", "speech paused" (an X tap, or a B skip,
+    which pauses first), "take" (a take began meanwhile) or "timeout" after cap seconds."""
+    path, rest, end, spoke = os.path.join(RUN, "speak.log"), b"", time.time() + cap, False
+    while True:
+        try:
+            with open(path, "rb") as f:
+                f.seek(0, os.SEEK_END)
+                if f.tell() < offset:   # a new log: all of it is new
+                    offset, rest = 0, b""
+                f.seek(offset)
+                chunk = f.read()
+        except OSError:
+            chunk = b""
+        offset += len(chunk)
+        lines = (rest + chunk).split(b"\n")
+        rest = lines.pop()
+        for raw in lines:
+            try:
+                step = speech_step(json.loads(raw.decode("utf-8", "replace")), session, since, spoke)
+            except ValueError:
+                continue
+            if step == "spoke":
+                spoke = True
+            elif step:
+                return step
+        if take_live():   # after the lines, so a take pressed just after the reply ended doesn't cancel
+            return "take"
+        if time.time() >= end:
+            return "timeout"
+        time.sleep(POLL_S)
+
+
+def go(row, asking, speech, offset=0, since=0):
+    """The wait, then the focus (decision 3). Returns the result, also logged to run/tabs.log."""
+    start = time.time()
+    fields = {"from": asking, "to": row["session"], "name": row["name"]}
+    fields["wait"] = wait_for_speech(asking, offset, since, SPEECH_WAIT_S) if speech else "none"
+    fields["waited_s"] = round(time.time() - start, 1)
+    front = front_session()
+    if fields["wait"] in ("take", "speech stopped", "speech paused", "timeout"):
+        fields["result"] = "not moved"
+    elif asking and front and front != asking:
+        fields["result"], fields["front"] = "moved on", front
+    elif row["tab"].upper() not in [t.upper() for t in status.parse_ids(output(["supacode", "tab", "list", "-w", row["worktree_id"]]))]:
+        fields["result"] = "tab gone"
+    else:
+        ok = all(focus(command) for command in focus_commands(row, front_worktree()))
+        fields["result"] = "focused" if ok else "focus failed"
+    log(fields)
+    return fields["result"]
+
+
+def focus(command):
+    try:
+        return subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=5).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def detach(function, *args):
+    """Runs function(*args) in a grandchild in its own session with stdio on /dev/null, so the
+    caller (an agent's tool call) returns at once and the waiter outlives it."""
+    if os.fork():
+        os.wait()
+        return
+    os.setsid()
+    if os.fork():
+        os._exit(0)
+    null = os.open(os.devnull, os.O_RDWR)
+    for fd in (0, 1, 2):
+        os.dup2(null, fd)
+    try:
+        function(*args)
+    finally:
+        os._exit(0)
+
+
+def main(argv):
+    if not argv or argv[0] not in ("list", "go"):
+        print(USAGE, file=sys.stderr)
+        return 2
+    command, flags = argv[0], {a for a in argv[1:] if a.startswith("--")}
+    query = [a for a in argv[1:] if not a.startswith("--")]
+    allowed = {"--json"} if command == "list" else {"--dry"}
+    if flags - allowed or (command == "go" and not query) or (command == "list" and query):
+        print(USAGE, file=sys.stderr)
+        return 2
+    if command == "go" and "--dry" not in flags and os.environ.get("CLAUDE_JOB_DIR"):
+        print("Not from a background session: it would move the tab in front.")
+        return 5
+    rows = tab_rows()
+    if rows is None:
+        print("Supacode didn't answer.")
+        return 6
+    asking = asking_session()
+    if command == "list":
+        if "--json" in flags:
+            print(json.dumps([dict(r, this=r["session"] == asking) for r in rows], indent=1))
+        else:
+            print("\n".join(line(r, asking) for r in rows) if rows else "No agent tabs open.")
+        return 0
+    found = match(rows, query)
+    if not found:
+        print("No tab matches \"%s\". Open tabs:" % " ".join(query))
+        print("\n".join(line(r, asking) for r in rows) if rows else "No agent tabs open.")
+        return 3
+    if len(found) > 1:
+        print("Several tabs match \"%s\":" % " ".join(query))
+        print("\n".join(line(r, asking) for r in found))
+        return 4
+    row = found[0]
+    if row["session"] == asking:
+        print("%s is this tab." % row["name"])
+        return 0
+    own = [r for r in rows if r["session"] == asking]
+    speech = bool(own) and voice_tab(own[0], mac_agent())
+    if "--dry" in flags:
+        print("Tab: " + line(row, asking))
+        print("Wait: " + ("this tab's reply spoken (run/speak.log, up to %g s)" % SPEECH_WAIT_S if speech else "none"))
+        for c in focus_commands(row, front_worktree()):
+            print("Then: " + " ".join(c))
+        return 0
+    if not speech:
+        result = go(row, asking, False)
+        print({"focused": "Went to %s." % row["name"], "moved on": "Not moved: another tab is in front now.",
+               "tab gone": "%s has closed." % row["name"]}.get(result, "Couldn't go to %s." % row["name"]))
+        return 0 if result == "focused" else 6
+    try:
+        offset = os.path.getsize(os.path.join(RUN, "speak.log"))
+    except OSError:
+        offset = 0
+    since = day_seconds(time.strftime("%H:%M:%S"))
+    detach(go, row, asking, True, offset, since)
+    print("Going to %s once this reply has been said." % row["name"])
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

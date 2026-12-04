@@ -1,0 +1,3 @@
+```json
+{"action": "new_tab", "targets": ["r1"], "command": "", "name": "texts", "state": ""}
+```

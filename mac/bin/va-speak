@@ -1,0 +1,997 @@
+#!/bin/zsh
+# va-speak short <text>
+# va-speak summary <text> [<zmx session> [--intro <text>] [--waiting <file>...]]
+# va-speak replay <zmx session> [<seconds>] [--download-pid <pid>] [--waiting <file>...]
+# The one way the Mac voice speaks; returns when it has been spoken. The engine comes from
+# VA_VOICE_SUMMARY or VA_VOICE_SHORT in config.sh: eleven downloads ElevenLabs PCM (VA_ELEVEN_URL, or
+# the API) and plays it as it arrives, falling back to Inworld TTS-2 when no audio arrives
+# (specs/inworld-fallback.md: VA_INWORLD_URL, for tests, or the API; INWORLD_API_KEY in the keys file,
+# skipped without one; the same 24 kHz PCM, decoded from its NDJSON stream by bin/va-inworld-pcm),
+# then to kokoro; kokoro does the
+# same from the local Kokoro server (bin/va-tts-server; VA_KOKORO_URL, for tests), the same PCM,
+# falling back to say, and starts that server in the background when it isn't running; say uses
+# macOS say. So when Inworld can't say it either, ElevenLabs' first failure is spoken by say unless
+# the server is already up, and the ones after it by Kokoro. That failure also opens the ElevenLabs
+# trouble window (AO-33): for VA_ELEVEN_TROUBLE_S (run/eleven-trouble, config.sh's va_eleven_trouble)
+# every eleven item goes straight to Inworld, making no ElevenLabs call; the first after it tries
+# ElevenLabs again. Replays and Mac mode's items make no ElevenLabs call here, so it doesn't touch them.
+# A summary with a session saves its audio as run/tmp/<session>/last.pcm or last.aiff, with last.json
+# (its engine, format and text), renamed from .part only once complete, so a cut-off one never replaces
+# a whole one. `replay` plays that file again, from exactly <seconds> in (the listener's resume and B's
+# skip), or for a negative <seconds> that many before its end (X from the end, which pauses at -10:
+# specs/archive/play-rewind-buttons.md, Decision 10), never before its start; with --download-pid,
+# a last.pcm.part still being downloaded by that pid is followed as it grows. The --waiting files
+# (hooks/stop.sh's run/waiting/ summaries) are deleted when playback reaches the end of the complete
+# file, and only then; a start at or past that end (a skip near it) plays nothing and counts as the end.
+# --intro is said first, as short speech, and is never saved: the tab's name when the listener lands
+# on a tab, so a replay is the summary alone. Stopped during it, the summary isn't spoken.
+# While a summary with a session or a replay plays, run/playing.json names this process; SIGUSR1
+# (the listener's X tap, and B's skip) pauses it: the player stops, run/paused.json gets the
+# position, and a download still running finishes first.
+# Prints one line for the caller's log: <engine> <first_byte_s> <character_cost> <fallback reason>,
+# with "-" for a missing value, and nothing when stopped; replay prints "replay - - -", a pause
+# "paused <first_byte_s> <character_cost> -" ("paused - - -" for a replay), and replay exits 1 when
+# nothing is saved. Each run that plays appends one JSON line
+# to run/speak.log, with the fallback reason as `fallback` when there is one.
+# Killed by the listener's stopSpeech() (speechProcessPattern in VoiceCore), which matches this script
+# and its subshells, curl's "-A va-speak" and ffplay's "-window_title va-speak".
+# Phone mode (specs/archive/mac-bridge.md, Decision 21): while run/remote/active exists (Mac mode, written by
+# the bridge), the item goes to the bridge for the phone to say (POST /remote/speak on 127.0.0.1:8787)
+# and nothing plays here: the intro only as the item's `intro`, a replay's text from last.json. The run
+# waits for the phone, so the queue keeps its order, and ends with the phone's report: done (the
+# --waiting files go), stopped (they stay) or paused (run/paused.json, as a pause here). run/playing.json
+# is written when the phone starts the text, so the heard rule, a barge-in and the listener's X and B
+# taps work as here; SIGUSR1 ends the request, which stops the phone. A replay's negative <seconds>
+# goes to the phone as it is, as `from_s`, and the phone works it out from its kept audio. A summary
+# with a session saves only its text, as last.json's format `phone`; with no flag, a replay of that
+# speaks the text as a new summary (Decision 29). VA_SPEAK_SPOKEN_MARK, from the caller's
+# environment, names a permission request's pending file, marked spoken once its speech starts (in
+# Mac mode, once the phone starts it).
+# A POST that fails before the phone starts (the bridge down, a 401, or a 409 when its mode is off) is
+# logged and the item plays here as usual. Its line for the caller: "phone <seconds to started> 0 -",
+# "stopped - - -" or "paused - - -".
+# The speaker guard (specs/controller-lock.md): while run/speaker-guard exists, nothing plays here, the
+# phone path untouched; the run prints "stopped - - -", exits 143 and keeps its --waiting files.
+# The short-speech cache (AO-35): a short line spoken before in the same engine, voice and model plays
+# from its saved PCM in ~/Library/Application Support/voice-actions/speech-cache/, with no call; its
+# line for the caller is "<engine> - 0 -", and speak.log's `cache` is hit, saved or miss.
+source ${0:A:h}/../config.sh
+# The lead (silence before the speech) follows the default output: call, bluetooth or other
+# (bin/va-output; the full call lead when it can't tell). VA_EXTRA_LEAD_MS, from the caller's
+# environment, adds to it on a Bluetooth headset: the listener sets it for speech that starts the
+# moment a take ends, while the headset is still leaving its call link.
+route=$($VA_MAC/build/release/va-output 2>/dev/null) || route=call
+case $route in
+  call)      VA_ELEVEN_LEAD_MS=$VA_LEAD_CALL_MS ;;
+  bluetooth) VA_ELEVEN_LEAD_MS=$VA_LEAD_BLUETOOTH_MS ;;
+  *)         VA_ELEVEN_LEAD_MS=$VA_LEAD_OTHER_MS ;;
+esac
+[[ $route == other ]] || (( VA_ELEVEN_LEAD_MS += ${VA_EXTRA_LEAD_MS:-0} ))
+VA_SAY_LEAD=
+(( VA_ELEVEN_LEAD_MS > 0 )) && VA_SAY_LEAD="[[slnc $VA_ELEVEN_LEAD_MS]] "
+zmodload zsh/datetime zsh/system zsh/zselect
+zmodload -F zsh/stat b:zstat
+usage() { print -u2 "usage: va-speak short <text> | summary <text> [<session> [--intro <text>] [--waiting <file>...]] | replay <session> [<seconds>] [--download-pid <pid>] [--waiting <file>...]"; exit 64 }
+
+kind=${1-} text= session= start_s=0 waiting=() download_pid= intro=
+(( $# )) && shift
+case $kind in
+  short)   engine=$VA_VOICE_SHORT; text=${1-}; (( $# )) && shift ;;
+  summary) engine=$VA_VOICE_SUMMARY; text=${1-}; session=${2-}; shift $(( $# < 2 ? $# : 2 ))
+           if [[ ${1-} == --intro && $# -ge 2 ]]; then intro=$2; shift 2; fi ;;
+  replay)  session=${1-}; (( $# )) && shift
+           # <seconds>: where a resume or B's skip starts (only the listener passes it), exactly; a
+           # negative one counts from the end (X from the end), worked out where the audio is.
+           if [[ ${1-} == (|-)<->(|.<->) ]]; then start_s=$(printf %.3f $1); shift; fi
+           if [[ ${1-} == --download-pid && ${2-} == <-> ]]; then download_pid=$2; shift 2; fi ;;
+  *) usage ;;
+esac
+if [[ ${1-} == --waiting && $kind != short ]]; then shift; waiting=("$@"); elif (( $# )); then usage; fi
+[[ $kind != replay || -n $session ]] || usage
+# The text for Kokoro and say: every [...] removed (ElevenLabs' audio tags, such as [laughs], which
+# the personas write; both other engines read them aloud, 2026-11-13), the spaces left
+# collapsed and trimmed. ElevenLabs gets $text as it is.
+plain=${${text//\[[^]]#\]/}//[[:space:]]##/ }
+plain=${${plain##[[:space:]]#}%%[[:space:]]#}
+# Inworld's recognized sounds (docs.inworld.ai/tts/capabilities/audio-markups, "Full list of recognized
+# sounds", read 2026-11-18), each line its name first, then the forms Claude writes for it. Kept the
+# same as InworldApi.SOUND_LIST in the Android app.
+inworld_sound_list=(
+  'breathe|breathes|breathing' 'sigh|sighs|sighing' 'gasp|gasps|gasping' 'pant|pants|panting'
+  'huff|huffs|huffing' 'grunt|grunts|grunting' 'groan|groans|groaning' 'moan|moans|moaning'
+  'laugh|laughs|laughing' 'chuckle|chuckles|chuckling' 'giggle|giggles|giggling'
+  'cackle|cackles|cackling' 'snort|snorts|snorting' 'scoff|scoffs|scoffing'
+  'cry|cries|crying' 'sob|sobs|sobbing' 'wail|wails|wailing' 'whimper|whimpers|whimpering'
+  'whine|whines|whining' 'sniffle|sniffles|sniffling' 'sniff|sniffs|sniffing'
+  'shriek|shrieks|shrieking' 'squeal|squeals|squealing' 'howl|howls|howling'
+  'clear throat|clears throat|clearing throat|throat clearing' 'cough|coughs|coughing'
+  'sneeze|sneezes|sneezing' 'hiccup|hiccups|hiccuping|hiccupping' 'yawn|yawns|yawning'
+  'burp|burps|burping' 'snore|snores|snoring' 'choke|chokes|choking' 'gag|gags|gagging'
+  'swallow|swallows|swallowing' 'gulp|gulps|gulping' 'spit|spits|spitting'
+  'tongue click|tongue clicks|clicks tongue' 'mouth click|mouth clicks' 'mouth sound|mouth sounds'
+  'lip smack|lip smacks|smacks lips' 'kiss|kisses|kissing' 'shush|shushes|shushing' 'raspberry'
+  'whistle|whistles|whistling' 'bleh' 'chew|chews|chewing' 'slurp|slurps|slurping'
+  'babble|babbles|babbling' 'beatbox|beatboxes|beatboxing' 'growl|growls|growling'
+)
+typeset -A inworld_sounds   # form -> name, a name to itself, without the brackets
+() {
+  local line form
+  for line in $inworld_sound_list; do
+    for form in ${(s:|:)line}; do inworld_sounds[$form]=${line%%\|*}; done
+  done
+}
+# inworld_tags <text>: the text for Inworld in REPLY, ElevenLabs' tags converted (decision 8): a pause
+# becomes a <break> ([pause] 0.5 s, [short pause] 0.25 s, [long pause] 1 s), those past the 20 that
+# Inworld takes in a request removed; a sound in inworld_sound_list takes Inworld's name ([laughs]
+# [laugh], [clears throat] [clear throat]); every other tag stays as written, which TTS-2 takes as a
+# steering instruction lasting until the next one or [reset]. So a steering tag colors only its own
+# sentence (2026-11-18): after one, [reset] goes right after the next sentence's end, a full stop,
+# question or exclamation mark followed by ASCII whitespace or a tag (so before a pause after the full stop),
+# once however many steering tags that sentence has, and none at the text's end. Matched whatever
+# their case. An excluded tag never reaches here: the Stop hook drops it (VA_TAGS_EXCLUDED). Kept the same as
+# InworldApi.tags in the Android app.
+inworld_tags() {
+  # ASCII whitespace only, as Kotlin's (a locale's [[:space:]] would count a no-break space too).
+  local rest=$1 seg tag new ws=$' \t\n\r\f\v'
+  local -i breaks=0 open=0 i
+  REPLY=
+  while true; do
+    if [[ $rest == (#b)([^\[]#)(\[[^]]#\])(*) ]]; then
+      seg=$match[1] tag=$match[2] rest=$match[3]
+    else
+      seg=$rest tag= rest=
+    fi
+    # Between two adjacent tags seg is empty, and seg[0] would be a fatal error.
+    if (( open && $#seg )); then
+      i=${seg[(i)[.?!][$ws]]}
+      (( i > $#seg )) && [[ $seg == *[.?!] ]] && i=$#seg
+      # The last sentence, with nothing but spaces after it, needs none.
+      if (( i <= $#seg )) && [[ -n $tag || -n ${seg[i+1,-1]//[$ws]/} ]]; then
+        seg[i]="$seg[i] [reset]" open=0
+      fi
+    fi
+    REPLY+=$seg
+    [[ -n $tag ]] || break
+    case ${(L)tag} in
+      '[pause]')       new='<break time="0.5s"/>' ;;
+      '[short pause]') new='<break time="0.25s"/>' ;;
+      '[long pause]')  new='<break time="1s"/>' ;;
+      '[reset]')       new=$tag open=0 ;;
+      *) if (( ${+inworld_sounds[${(L)tag[2,-2]}]} )); then new="[$inworld_sounds[${(L)tag[2,-2]}]]"
+         else new=$tag open=1; fi ;;
+    esac
+    if [[ $new == '<break'* ]] && (( ++breaks > 20 )); then new=; fi
+    REPLY+=$new
+  done
+}
+
+# VA_SPEAK_VOICE, from the caller's environment: an ElevenLabs voice by name (VA_ELEVEN_VOICES), or an
+# Inworld one (VA_INWORLD_VOICES, specs/inworld-fallback.md step 13), for this run only, whatever engine
+# and voice are set. The listener says a prompt a button sent with it, and the Mac chat a reply in its
+# persona's voice. A replaced or retired ElevenLabs name speaks the voice in its place (config.sh's
+# va_eleven_name): an older Mac chat build may still send one.
+if [[ $kind != replay && -n ${VA_SPEAK_VOICE-} ]]; then
+  VA_SPEAK_VOICE=$(va_eleven_name $VA_SPEAK_VOICE)
+  if (( ${+VA_ELEVEN_VOICES[$VA_SPEAK_VOICE]} )); then
+    engine=eleven VA_ELEVEN_VOICE=$VA_ELEVEN_VOICES[$VA_SPEAK_VOICE]
+  elif (( ${+VA_INWORLD_VOICES[$VA_SPEAK_VOICE]} )); then
+    engine=inworld VA_INWORLD_VOICE=$VA_INWORLD_VOICES[$VA_SPEAK_VOICE]
+  fi
+fi
+
+url=${VA_ELEVEN_URL:-https://api.elevenlabs.io/v1/text-to-speech/$VA_ELEVEN_VOICE/stream?output_format=pcm_24000}
+ffplay=${commands[ffplay]:-/opt/homebrew/bin/ffplay}
+play=($ffplay -nodisp -autoexit -loglevel error -window_title va-speak)
+pcm=(-f s16le -ar 24000 -ch_layout mono)
+lead=(-af "adelay=${VA_ELEVEN_LEAD_MS}:all=1")
+t0=$EPOCHREALTIME   # first_byte_s and first_audio_s count from here; for eleven, the download's start
+played=$engine first_byte_s= first_audio_s=
+# What plays, for run/playing.json and a pause: the file, when audio starts reaching ffplay (for a
+# followed .part, the copy loop's first write, in $work/first_audio), the adelay lead, and ffplay.
+file= started= lead_ms=0 player= dl=
+playing_file=$VA_RUN/playing.json paused_file=$VA_RUN/paused.json
+# Phone mode, read once: set while the item is the phone's; cleared when its POST fails and it plays here.
+to_phone=
+[[ -e $VA_RUN/remote/active ]] && to_phone=1
+
+mkdir -p $VA_RUN/tmp
+work=$(mktemp -d $VA_RUN/tmp/speak.XXXXXX)
+# zsh runs it in this process only, not in the background subshells.
+trap 'rm -rf $work; unplaying' EXIT
+dir=${session:+$VA_RUN/tmp/$session}
+dir=${dir:-$work}   # a summary with no session plays from the work folder and keeps nothing
+mkdir -p $dir
+
+# A reason only for a failed POST to the phone, or for Inworld's error line after its audio had
+# started (the audio heard is kept, with no fallback); `fallback` (why ElevenLabs wasn't the engine,
+# each engine's reason in turn) and `trouble_until` (the end of the trouble window this run opened,
+# AO-33) only when there is one.
+speaklog() {  # speaklog <result> [<reason>]: one JSON line in run/speak.log
+  local reason=${2-}
+  # Only once Inworld's audio has started (inworld.first), so the label is true, and never with an
+  # auth status, whose message is never logged: a barge-in's TRAPTERM can come between a refusal's
+  # decoder note and the next engine's request.
+  [[ -z $reason && $played == inworld && -s $work/inworld.first && -s $work/inworld.error && ${code-} != 40[13] ]] &&
+    reason="inworld: error after audio: $(<$work/inworld.error)"
+  jq -nc --arg at "$(date +%H:%M:%S)" --arg kind $kind --arg session "$session" --arg engine "$played" \
+    --arg start_s $start_s --arg first_byte_s "$first_byte_s" --arg first_audio_s "$first_audio_s" --arg result $1 \
+    --arg route $route --argjson lead_ms $VA_ELEVEN_LEAD_MS --arg reason "$reason" \
+    --arg fallback "${fallback-}" --arg trouble_until "${trouble_until-}" \
+    'def num: if . == "" then null else tonumber end;
+     {at: $at, kind: $kind, session: (if $session == "" then null else $session end), engine: $engine,
+      route: $route, lead_ms: $lead_ms,
+      start_s: ($start_s | num), first_byte_s: ($first_byte_s | num), first_audio_s: ($first_audio_s | num),
+      result: $result} + (if $reason == "" then {} else {reason: $reason} end)
+      + (if $fallback == "" then {} else {fallback: $fallback} end)
+      + (if $trouble_until == "" then {} else {trouble_until: $trouble_until} end)
+      + (if $cache == "" then {} else {cache: $cache} end)' --arg cache "${cache-}" >> $VA_RUN/speak.log
+}
+# Curl's -w line (or the slow copy's stand-in) and the player's first write, for the log. For Inworld,
+# `first` and `size` are the decoder's: its first PCM and the PCM bytes, not the NDJSON's.
+stats() {
+  lines=()
+  [[ -f $work/curl.err ]] && lines=(${(f)"$(<$work/curl.err)"})
+  read -r code first size <<< ${lines[-1]-}
+  if [[ $played == inworld ]]; then
+    first= size=0
+    [[ -s $work/inworld.first ]] && first=$(<$work/inworld.first)
+    [[ -s $work/inworld.bytes ]] && size=$(<$work/inworld.bytes)
+  fi
+  [[ -n $first ]] && first_byte_s=$(printf %.3f $first)
+  [[ -s $work/first_audio ]] && first_audio_s=$(printf %.3f $(( $(<$work/first_audio) - t0 )))
+  [[ -e $work/cached ]] && cache=saved   # the short-speech cache's tap saved it (AO-35)
+}
+# Barge-in: log it and stop, never fall back to say. The background subshells inherit this trap and
+# only exit.
+TRAPTERM() {
+  if (( sysparams[pid] == $$ )); then unmark_guarded; stats; speaklog stopped; fi
+  exit 143
+}
+# Played to the end: the waiting summaries are spoken, so they go.
+done_playing() { (( $#waiting )) && rm -f -- $waiting; speaklog done }
+# A followed .part played to the end only if audio reached ffplay and the download finished: the
+# .part renamed to last.pcm. Otherwise ffplay ended on a partial file.
+followed_to_end() { [[ -e $work/first_audio && ! -e $dir/last.pcm.part && -f $dir/last.pcm ]] }
+# audio_length <file> <format>: that complete file's audio in seconds: a pcm file's size at 48000
+# bytes a second, an aiff's length from afinfo. Prints nothing and returns 1 when it can't tell.
+audio_length() {
+  local -a size
+  local length
+  if [[ $2 == pcm ]]; then
+    zstat -A size +size $1 2>/dev/null || return 1
+    print -r -- $(( size[1] / 48000.0 ))
+  else
+    length=${${(M)${(f)"$(afinfo $1 2>/dev/null)"}:#estimated duration: *}#estimated duration: }
+    length=${length% sec}
+    [[ $length == <->(|.<->) ]] || return 1
+    print -r -- $length
+  fi
+}
+# past_end <file> <format>: whether start_s is at or past the end of that complete file's audio
+# (audio_length). One it can't tell isn't.
+past_end() {
+  local length
+  length=$(audio_length $1 $2) && (( start_s >= length ))
+}
+# ElevenLabs' character-cost header; for Inworld, the characters its stream's first line counts.
+character_cost() {
+  if [[ $played == inworld ]]; then
+    cost=; [[ -s $work/inworld.chars ]] && cost=${$(<$work/inworld.chars)//[^0-9]/}
+  else
+    cost=$(grep -i '^character-cost:' $work/head 2>/dev/null | tr -dc '0-9')
+  fi
+}
+# wait_on <pid>: its exit status. A trap that returns (a SIGUSR1 this process ignores) cuts `wait`
+# short with a status over 128 while the job runs on, so wait again; once zsh has collected the
+# job, another wait says 127 and the status already had is its own.
+wait_on() {
+  local rc again
+  wait $1; rc=$?
+  while (( rc > 128 )); do
+    wait $1 2>/dev/null; again=$?
+    (( again == 127 )) && break
+    rc=$again
+  done
+  return rc
+}
+
+# run/playing.json: what plays now, for the listener's X and B taps. Only with a session (a summary with no
+# session keeps nothing to resume). The copy loop rewrites it at its first write, with `started`.
+playing() {
+  [[ -n $session ]] || return 0
+  local loop= ff=$player tmp=$playing_file.$sysparams[pid]
+  [[ -s $work/loop.pid ]] && loop=$(<$work/loop.pid)
+  [[ -z $ff && -s $work/ffplay.pid ]] && ff=$(<$work/ffplay.pid)
+  jq -nc --argjson pid $$ --arg loop "$loop" --arg ffplay "$ff" --arg session $session --arg file "$file" \
+    --arg start_s $start_s --arg started "$started" --argjson lead_ms $lead_ms \
+    '{pid: $pid, players: ([$loop, $ffplay] | map(select(. != "") | tonumber)), session: $session,
+      file: $file, start_s: ($start_s | tonumber), started: (if $started == "" then null else ($started | tonumber) end),
+      lead_ms: $lead_ms, waiting: $ARGS.positional}' --args -- "${waiting[@]}" > $tmp && mv -f $tmp $playing_file
+}
+mine() { [[ -f $1 && $(jq -r '.pid // empty' $1 2>/dev/null) == $$ ]] }
+unplaying() { mine $playing_file && rm -f $playing_file }
+
+# Pause (SIGUSR1, from the listener's X tap or B's skip): stop the player, the copy loop and its ffplay by pid
+# (ffplay would play what it holds once its stdin closed), save the position in run/paused.json, then
+# let a download finish and exit. The waiting files stay. Only va-speak itself, while it plays.
+TRAPUSR1() {
+  (( sysparams[pid] == $$ )) && mine $playing_file || return 0
+  if [[ -n $to_phone ]]; then
+    # The phone plays it: end the POST, so the bridge sends stop and the phone stops at once. The
+    # position is start_s plus the time since `started`, with no lead (the phone's isn't known here).
+    local now=$EPOCHREALTIME position=$start_s
+    kill $player 2>/dev/null
+    [[ -n $started ]] && (( now > started )) && (( position = start_s + now - started ))
+    phone_paused $position
+  fi
+  local now=$EPOCHREALTIME at=$started position=$start_s owner=
+  [[ -s $work/loop.pid ]] && kill $(<$work/loop.pid) 2>/dev/null
+  [[ -n $player ]] && kill $player 2>/dev/null
+  [[ -z $at && -s $work/first_audio ]] && at=$(<$work/first_audio)
+  # Time heard since `started`, less the lead, never negative: a pause in the lead keeps start_s.
+  [[ -n $at ]] && (( now - at - lead_ms / 1000.0 > 0 )) && (( position = start_s + now - at - lead_ms / 1000.0 ))
+  position=$(printf %.3f $position)
+  # The process whose download a resume follows: this one for a stream, the one it was given for a replay.
+  [[ -n $dl ]] && owner=$$
+  [[ $kind == replay ]] && owner=$download_pid
+  jq -nc --arg session $session --arg position $position --argjson pid $$ --arg download_pid "$owner" \
+    '{session: $session, position: ($position | tonumber), waiting: $ARGS.positional, pid: $pid,
+      download_pid: (if $download_pid == "" then null else ($download_pid | tonumber) end)}' \
+    --args -- "${waiting[@]}" > $paused_file.$$ && mv -f $paused_file.$$ $paused_file
+  unplaying
+  if [[ -n $dl ]]; then wait $dl 2>/dev/null
+  elif [[ -n $download_pid ]]; then while kill -0 $download_pid 2>/dev/null; do zselect -t 10; done
+  fi
+  stats
+  speaklog paused
+  # A paused stream reports its download's stats, as a finished one does; a paused replay has none.
+  local fb=- cost=
+  if [[ -n $dl ]]; then
+    [[ -n $first ]] && fb=$(printf %.2f $first)
+    character_cost
+  fi
+  print -r -- "paused $fb ${cost:--} -"
+  exit 0
+}
+
+# mark_spoken: the permission request whose pending file VA_SPEAK_SPOKEN_MARK names gets "spoken":
+# true, as hooks/permission.sh marks its own, so B and X answer it from now on. A file its hook has
+# removed is never written back.
+mark_spoken() {
+  local f=${VA_SPEAK_SPOKEN_MARK-}
+  [[ -n $f && -f $f ]] || return 0
+  jq -c '.spoken = true' $f > $f.$$ 2>/dev/null && [[ -f $f ]] && mv -f $f.$$ $f && marked=1
+  rm -f $f.$$
+}
+marked=
+# A request this run marked spoken goes back to unspoken when the speaker guard stops the run before
+# it was heard: at guard_stop, at the drop's own stop (TRAPTERM, the listener's barge-in at the guard)
+# and when the intro was stopped. Only in the main process, and only while run/speaker-guard exists:
+# a press's barge-in without the guard leaves the mark, as before. Never for an item that went to the
+# phone (to_phone, still set once its POST is answered): in the phone's Mac mode the guard file is
+# normally there (the Shokz moving to the phone is the drop), and a stop there is the phone's press or
+# the mode's end, after the phone said the request, which stays answerable.
+unmark_guarded() {
+  local f=${VA_SPEAK_SPOKEN_MARK-}
+  [[ -z $to_phone && -n $marked && -n $f && -f $f && -e $VA_RUN/speaker-guard ]] && (( sysparams[pid] == $$ )) || return 0
+  jq -c '.spoken = false' $f > $f.$$ 2>/dev/null && [[ -f $f ]] && mv -f $f.$$ $f
+  rm -f $f.$$
+  marked=
+}
+
+# The speaker guard (specs/controller-lock.md, D6): run/speaker-guard exists, so nothing plays here.
+# Checked once after the phone path and again right before every local player starts (a stream, a
+# replay, the cache, say), since the guard can come on during the intro, a download or a fallback:
+# logged as stopped, the stopped line printed, the --waiting files kept, and a request this run
+# marked spoken marked unspoken again, so B and X can't answer what wasn't said.
+guard_stop() {
+  [[ -e $VA_RUN/speaker-guard ]] || return 0
+  unmark_guarded
+  speaklog stopped "speaker guard"
+  print -r -- "stopped - - -"
+  exit 143
+}
+
+# Phone mode: the item for the phone, POSTed to the bridge, which answers with one JSON line per
+# report from the phone (NDJSON): {"event":"started","from":<s>} when the text starts, after any
+# intro (`from`: where in the text's audio, 0 when it speaks the text from its start, never negative:
+# the phone works out a negative `from_s` before it reports), then {"event":"done"},
+# {"event":"stopped"} or {"event":"paused","at":<s>}. The answer goes to a file, read as it grows.
+phone_started= phone_end= phone_fd= phone_buf=
+# The phone has started the text, from <from> s: what plays now (run/playing.json, its player the
+# POST, with no lead), the request it says marked spoken, and a summary's text kept for a replay as
+# last.json's format `phone`, its older audio removed so no replay plays the wrong summary.
+phone_start() {  # phone_start <from>
+  phone_started=$EPOCHREALTIME
+  started=$phone_started
+  start_s=$(printf %.3f $1)
+  first_audio_s=$(printf %.3f $(( started - t0 )))
+  playing
+  mark_spoken
+  if [[ $kind == summary && -n $session ]]; then
+    rm -f $dir/last.pcm $dir/last.aiff
+    jq -nc --arg text "$text" '{engine: "phone", format: "phone", text: $text}' \
+      > $dir/last.json.part && mv -f $dir/last.json.part $dir/last.json
+  fi
+}
+phone_report() {  # phone_report <line>: one report
+  local event value
+  read -r event value <<< "$(jq -r '"\(.event // "") \(.from // .at // "")"' <<< $1 2>/dev/null)"
+  case $event in
+    started) [[ -n $phone_started ]] || phone_start ${value:-0} ;;
+    done|stopped) phone_end=$event ;;
+    paused) phone_end="paused ${value:-$start_s}" ;;
+  esac
+}
+phone_lines() {  # each whole line of the answer that has come, to phone_report
+  local more line
+  while sysread -i $phone_fd -s 4096 more; do phone_buf+=$more; done
+  while [[ $phone_buf == *$'\n'* ]]; do
+    line=${phone_buf%%$'\n'*} phone_buf=${phone_buf#*$'\n'}
+    phone_report "$line"
+  done
+}
+# Paused at <position> s, as TRAPUSR1 pauses here: run/paused.json (new summaries wait, requests play),
+# the waiting files kept, nothing downloading. Exits.
+phone_paused() {  # phone_paused <position>
+  jq -nc --arg session $session --arg position $(printf %.3f $1) --argjson pid $$ \
+    '{session: $session, position: ($position | tonumber), waiting: $ARGS.positional, pid: $pid, download_pid: null}' \
+    --args -- "${waiting[@]}" > $paused_file.$$ && mv -f $paused_file.$$ $paused_file
+  unplaying
+  speaklog paused
+  print -r -- "paused - - -"
+  exit 0
+}
+# The POST, as a background job waited for (as `follow` runs the player), so a trap acts at once:
+# looked at every 50 ms until the phone starts, then waited on. The token reaches curl on stdin, as
+# ElevenLabs' key does; curl and this script carry "va-speak", so a barge-in ends the request and the
+# bridge stops the item on the phone. Exits once the phone has reported; returns 1 when the POST
+# failed before the phone started, logged with why (speak.log's result `failed`), to play here instead.
+# The item names the voice it would play in here, for the phone to speak it in: with eleven the
+# ElevenLabs voice's name (its ID when it has none), with inworld the Inworld voice's (Sienna, which
+# the phone speaks in Inworld, specs/inworld-fallback.md step 13), otherwise the engine (kokoro, say);
+# a replay sets no engine, so the summary engine's.
+phone() {
+  local rc token voice=${engine:-$VA_VOICE_SUMMARY}
+  if [[ $voice == eleven ]]; then voice=${(k)VA_ELEVEN_VOICES[(r)$VA_ELEVEN_VOICE]}; voice=${voice:-$VA_ELEVEN_VOICE}
+  elif [[ $voice == inworld ]]; then voice=${(k)VA_INWORLD_VOICES[(r)$VA_INWORLD_VOICE]}; voice=${voice:-$VA_INWORLD_VOICE}
+  fi
+  if [[ $kind == replay ]]; then
+    text=$(jq -r '.text // empty' $dir/last.json 2>/dev/null)
+    [[ -n $text ]] || exit 1   # nothing saved, as here
+  fi
+  jq -nc --arg kind $kind --arg text "$text" --arg session "$session" --arg intro "$intro" --argjson from_s $start_s \
+    --arg voice "$voice" \
+    '{kind: $kind, text: $text, session: (if $session == "" then null else $session end),
+      intro: (if $intro == "" then null else $intro end), from_s: $from_s,
+      voice: (if $voice == "" then null else $voice end)}' > $work/phone.json
+  token=${$(grep -m1 '^VA_BRIDGE_TOKEN=' ~/.config/voice-actions/env 2>/dev/null)#*=}
+  played=phone
+  : > $work/phone.out
+  exec {phone_fd}< $work/phone.out
+  t0=$EPOCHREALTIME
+  print -r -- "header = \"Authorization: Bearer $token\"" |
+    curl -sS -N --fail -K - -A va-speak --connect-timeout 1 -H 'Content-Type: application/json' \
+      --data-binary @$work/phone.json -w '%{stderr}\n%{http_code} %{time_starttransfer} %{size_download}\n' \
+      http://127.0.0.1:8787/remote/speak > $work/phone.out 2> $work/curl.err &
+  player=$!
+  while [[ -z $phone_started && -z $phone_end ]] && kill -0 $player 2>/dev/null; do
+    phone_lines
+    [[ -n $phone_started || -n $phone_end ]] && break
+    zselect -t 5
+  done
+  wait_on $player; rc=$?
+  phone_lines
+  if [[ -z $phone_started && -z $phone_end ]]; then
+    (( rc > 128 )) && { speaklog stopped; exit 143 }   # killed: a barge-in, whose TRAPTERM came first
+    stats
+    speaklog failed "curl exit $rc, HTTP ${code:-none}: ${${lines[1]-}:0:120}"
+    rm -f $work/curl.err
+    to_phone= played=$engine player= first_byte_s= first_audio_s=
+    return 1
+  fi
+  case $phone_end in
+    done)
+      done_playing
+      if [[ -n $phone_started ]]; then printf 'phone %.2f 0 -\n' $(( phone_started - t0 )); else print -r -- "phone - 0 -"; fi
+      exit 0 ;;
+    paused*)
+      # Only a summary with a session or a replay pauses, as here: a pause with no session would hold
+      # every summary until a press.
+      [[ -n $session ]] && phone_paused ${phone_end#paused } ;;
+  esac
+  # Stopped: by the phone (left, cut off), the mode's end, or an answer that ended with no report.
+  speaklog stopped
+  print -r -- "stopped - - -"
+  exit 143
+}
+[[ -n $to_phone ]] && phone
+# While run/speaker-guard exists the Mac's output has moved off the headset after a drop, so nothing
+# plays here, whoever asked (the queue, the listener's lines, va-keep's "Listener restarted."), and
+# the --waiting files stay for L, B and the D-pad after the unlock (guard_stop). After the phone path,
+# so Mac mode's items still reach the phone, and a failed POST that would fall back to here is held too.
+guard_stop
+# Played here: a request named in VA_SPEAK_SPOKEN_MARK is spoken from now on.
+mark_spoken
+
+# The intro, in its own va-speak, which stopSpeech() kills with this one. The summary after it keeps
+# the route's lead: with none, its first word was clipped on the Shokz after the tab's name, as its
+# own ffplay started (Curtis, 2026-11-13). The request it may say is this run's to mark and unmark
+# (marked above, unmarked here when the intro is stopped under the guard), so the intro's own run
+# gets no VA_SPEAK_SPOKEN_MARK.
+if [[ -n $intro ]]; then
+  VA_SPEAK_SPOKEN_MARK= ${0:A} short "$intro" >/dev/null || { unmark_guarded; exit 143 }   # stopped, or held by the guard
+fi
+t0=$EPOCHREALTIME
+
+# The player for a .part being downloaded: copies new bytes from byte <offset> into ffplay's stdin
+# until `<ended>` says the download is over and every byte is copied. ffplay then plays what it holds
+# and exits. It records its own pid for a pause, and its first write's time as `started`.
+copy_to_player() {  # copy_to_player <part> <offset> <ended>
+  local in buf got ended=
+  print -r -- $sysparams[pid] > $work/loop.pid
+  # A .part renamed before this open: the complete file.
+  [[ -r $1 ]] && exec {in}< $1 || exec {in}< ${1%.part} || return
+  (( $2 )) && sysseek -u $in $2
+  while true; do
+    if sysread -c got -i $in -s 65536 buf; then
+      syswrite -o 1 -- "$buf" || return
+      if [[ ! -e $work/first_audio ]]; then
+        started=$EPOCHREALTIME
+        print -r -- $started > $work/first_audio
+        # ffplay's pid comes from va-speak, written just after this pipeline starts.
+        repeat 50; do [[ -s $work/ffplay.pid ]] && break; zselect -t 1; done
+        mine $playing_file && playing
+      fi
+    else
+      (( $? == 5 )) || return
+      [[ -n $ended ]] && return
+      $3 && ended=1   # one more read after the end
+      zselect -t 2
+    fi
+  done
+}
+# Background jobs and wait (not a foreground pipeline), so a trap acts at once. ffplay is the
+# pipeline's last element, so $! is its own pid. Sets play_rc.
+follow() {  # follow <part> <offset> <ended>
+  copy_to_player $1 $2 $3 | $play -probesize 32 -analyzeduration 0 $pcm $lead -i - >/dev/null 2>&1 &
+  player=$!
+  print -r -- $player > $work/ffplay.pid
+}
+
+say_it() {  # say_it [fallback reason]: speak at once with say, saving nothing (short speech)
+  guard_stop
+  played=say
+  [[ -n ${1-} ]] && fallback=$1   # the whole reason, for speak.log
+  first_audio_s=$(printf %.3f $(( EPOCHREALTIME - t0 )))   # say's start, as near as can be seen
+  say -- "$VA_SAY_LEAD$plain" >/dev/null 2>&1
+  speaklog done
+  print -r -- "say - - ${1:--}"
+}
+
+finish() {  # finish <format> <engine>: the complete file replaces the last one, then its last.json
+  mv -f $dir/last.$1.part $dir/last.$1
+  jq -nc --arg engine $2 --arg format $1 --arg text "$text" '{engine: $engine, format: $format, text: $text}' \
+    > $dir/last.json.part && mv -f $dir/last.json.part $dir/last.json
+}
+
+say_path() {  # say_path [fallback reason]: render with say, save, then play the file
+  played=say
+  [[ -n ${1-} ]] && fallback=$1
+  unplaying   # a stream that fell back: nothing plays while say renders
+  say --file-format=AIFF -o $dir/last.aiff.part -- "$VA_SAY_LEAD$plain" >/dev/null 2>&1 || exit 0
+  finish aiff say
+  # VA_SAY_LEAD's silence is inside the file, so this play adds no lead.
+  file=$dir/last.aiff lead_ms=0 started=$EPOCHREALTIME
+  first_audio_s=$(printf %.3f $(( started - t0 )))
+  guard_stop   # say renders silently; the file plays only unguarded
+  $play -i $file >/dev/null 2>&1 &
+  player=$!
+  playing
+  wait_on $player || { speaklog stopped; exit 143 }
+  unplaying
+  done_playing
+  print -r -- "say - - ${1:--}"
+  exit 0
+}
+
+if [[ $kind == replay ]]; then
+  guard_stop
+  [[ -x $ffplay ]] || exit 1
+  lead_ms=$VA_ELEVEN_LEAD_MS
+  part=$dir/last.pcm.part
+  if [[ -n $download_pid && -e $part ]]; then
+    # A resume while the paused summary's download still runs: follow the .part from the position, as
+    # the stream does, until it is renamed or that download's process is gone, and every byte copied.
+    # Its last.json isn't written yet, so the engine logged is the one that download's stream wrote
+    # in last.pcm.engine, or with none the summary engine set now.
+    played=
+    [[ -s $dir/last.pcm.engine ]] && played=$(<$dir/last.pcm.engine)
+    played=${played:-$VA_VOICE_SUMMARY}
+    file=$part
+    resume_ended() { [[ ! -e $part ]] || ! kill -0 $download_pid 2>/dev/null }
+    integer frames=$(( start_s * 24000 ))
+    playing
+    follow $part $(( frames * 2 )) resume_ended
+    wait_on $player; play_rc=$?
+    [[ -s $work/first_audio ]] && first_audio_s=$(printf %.3f $(( $(<$work/first_audio) - t0 )))
+    if [[ ! -e $work/first_audio && ! -e $part ]] && past_end $dir/last.pcm pcm; then
+      play_rc=0   # nothing reached ffplay: the start was past the end of the finished download
+    else
+      (( play_rc )) || followed_to_end || { speaklog stopped; exit 143 }
+    fi
+  else
+    format=$(jq -r '.format // empty' $dir/last.json 2>/dev/null)
+    if [[ $format == phone ]]; then
+      # The last summary played on the phone, so there is no audio here (Decision 29): its text is
+      # spoken as a new summary, with the summary engine set, from its start (a position is ignored),
+      # saving its audio and last.json in place of the phone's, with its --waiting files and its exit status.
+      # An optional `voice` (a VA_SPEAK_VOICE name) speaks it in that voice: the Mac chat writes one for a category's
+      # reply it has only as text (specs/category-replay.md D7); a file with none speaks in the voice set, as before.
+      voice=$(jq -r '.voice // empty' $dir/last.json 2>/dev/null)
+      [[ -n $voice ]] && export VA_SPEAK_VOICE=$voice
+      args=(summary "$(jq -r '.text // empty' $dir/last.json)" $session)
+      (( $#waiting )) && args+=(--waiting $waiting)
+      rm -rf $work   # exec runs no EXIT trap
+      exec ${0:A} "${args[@]}"
+    fi
+    [[ -n $format && -f $dir/last.$format ]] || exit 1
+    # A negative start counts from the end (X from the end, Decision 10): that many seconds before
+    # it, never before the start, and the start when the length can't be told. Here, not before the
+    # POST, so a Mac-mode replay that falls back to playing here is worked out too.
+    if (( start_s < 0 )); then
+      if length=$(audio_length $dir/last.$format $format) && (( length + start_s > 0 )); then
+        start_s=$(printf %.3f $(( length + start_s )))
+      else
+        start_s=0.000
+      fi
+    fi
+    played=$(jq -r '.engine // empty' $dir/last.json)
+    # A start at or past the end (B's skip near it): nothing to play, and the summary is over.
+    if (( start_s > 0 )) && past_end $dir/last.$format $format; then
+      done_playing
+      print -r -- "replay - - -"
+      exit 0
+    fi
+    input=(); [[ $format == pcm ]] && input=($pcm)
+    file=$dir/last.$format started=$EPOCHREALTIME
+    first_audio_s=$(printf %.3f $(( started - t0 )))
+    $play $input -ss $start_s $lead -i $file >/dev/null 2>&1 &
+    player=$!
+    playing
+    wait_on $player; play_rc=$?
+  fi
+  (( play_rc == 0 )) || { speaklog stopped; exit 143 }
+  unplaying
+  done_playing
+  print -r -- "replay - - -"
+  exit 0
+fi
+
+if [[ $engine != (eleven|inworld|kokoro) ]]; then [[ $kind == short ]] && { say_it; exit 0 }; say_path; fi
+
+# The short-speech cache (AO-35): the listener's short lines (a tab's name and status on a D-pad move
+# or an L landing, a landing's intro, a button's said-back line) repeat, and a repeat plays from the
+# saved PCM at once, with no call, so a slow ElevenLabs can't hold its start back. The key is what was
+# asked for: the engine, the ElevenLabs request's URL (its voice and format) and model with the text as
+# sent, the Inworld stream's URL, model and voice with the text as converted for it (the inworld engine,
+# specs/inworld-fallback.md step 13), or the Kokoro model and voice with its text (and a test's
+# VA_KOKORO_URL). It is checked before
+# the engine chain, so a hit plays during the ElevenLabs trouble window too. A miss saves as it streams
+# (stream's cache_tap, cache_keep), at the download's end, even when a press then stops the line before
+# it has been heard to the end: only the engine asked for, and only a whole download, so a fallback's
+# audio and a failed or cut-off download (a barge-in during it) are never saved. Nothing trims the folder.
+# VA_SPEAK_UNCACHED=1 keeps a line out of it, neither read nor saved, logged as cache `off`: desk chat
+# mode's lines that name a conversation (a walk's landing, "where"), which is private and may be
+# deleted (specs/desk-chat-mode.md, decision 6).
+cache_dir="$HOME/Library/Application Support/voice-actions/speech-cache"
+cache_file= cache_engine= cache=
+[[ ${VA_SPEAK_UNCACHED-} == 1 && $kind == short ]] && cache=off
+if [[ $kind == short && $cache != off && $engine == (eleven|inworld|kokoro) && -x $ffplay ]]; then
+  if [[ $engine == eleven ]]; then
+    cache_file=$(print -rn -- $'eleven\n'"$url"$'\n'"$VA_ELEVEN_MODEL"$'\n'"$text" | /sbin/md5 -q)
+  elif [[ $engine == inworld ]]; then
+    inworld_tags "$text"
+    cache_file=$(print -rn -- $'inworld\n'"${VA_INWORLD_URL:-https://api.inworld.ai/tts/v1/voice:stream}"$'\n'"$VA_INWORLD_MODEL"$'\n'"$VA_INWORLD_VOICE"$'\n'"$REPLY" |
+      /sbin/md5 -q)
+  else
+    cache_file=$(print -rn -- $'kokoro\n'"${VA_KOKORO_URL-}"$'\n'"$VA_KOKORO_MODEL"$'\n'"$VA_KOKORO_VOICE"$'\n'"$plain" |
+      /sbin/md5 -q)
+  fi
+  # No hash, no cache: an empty key would give every line the same clip.
+  [[ $cache_file == [0-9a-f](#c32) ]] && cache_file=$cache_dir/$cache_file.pcm cache_engine=$engine cache=miss || cache_file=
+  if [[ -n $cache_file && -s $cache_file ]]; then
+    guard_stop
+    played=$engine cache=hit
+    first_audio_s=$(printf %.3f $(( EPOCHREALTIME - t0 )))
+    $play $pcm $lead -i $cache_file >/dev/null 2>&1
+    speaklog done
+    print -r -- "$engine - 0 -"
+    exit 0
+  fi
+fi
+# Why ElevenLabs gave no audio, or wasn't tried, when another engine is tried in its place, each
+# engine's reason after it in turn: the caller's log and speak.log get it.
+fallback=
+# to_inworld: the next engine after ElevenLabs is Inworld (decision 4), when it can be tried: there is
+# an INWORLD_API_KEY, and the text after inworld_tags is 4,000 UTF-16 units at most (the stream's
+# limit; never cut). Otherwise Kokoro, with the reason added to `fallback`.
+inworld_key= inworld_text=
+to_inworld() {
+  local why= units
+  inworld_key=${$(grep '^INWORLD_API_KEY=' ~/.config/voice-actions/env 2>/dev/null)#*=}
+  if [[ -z $inworld_key ]]; then
+    why="no Inworld key"
+  else
+    inworld_tags "$text"
+    inworld_text=$REPLY
+    units=$(print -rn -- "$inworld_text" | iconv -f UTF-8 -t UTF-16LE 2>/dev/null | wc -c)
+    (( units / 2 > 4000 )) && why="inworld: text over 4000"
+  fi
+  if [[ -n $why ]]; then fallback="${fallback:+$fallback; }$why"; engine=kokoro; else engine=inworld; fi
+}
+# The inworld engine, chosen on purpose (step 13): Inworld, then Kokoro, then say. ElevenLabs isn't
+# tried, so its trouble window is neither read nor opened.
+if [[ $engine == inworld ]]; then to_inworld; fi
+if [[ $engine == eleven ]]; then
+  if [[ -z $VA_ELEVEN_VOICE ]] || { (( ! $#VA_ELEVEN_VOICES )) && [[ $VA_ELEVEN_VOICE == [[:alpha:]]## ]] }; then
+    # No ElevenLabs voice to ask for: none set, or with the catalog unread (shared/voices.txt missing,
+    # specs/voice-catalog.md, Expected outcome 6) a name left unresolved, which ElevenLabs would refuse.
+    # Inworld at once, as with no key, with no ElevenLabs call and no trouble window, since ElevenLabs
+    # isn't in trouble. A voice ID still plays without the catalog.
+    fallback="no ElevenLabs voice"
+    to_inworld
+  elif va_eleven_trouble; then
+    # The ElevenLabs trouble window is open (AO-33): Inworld at once, with no ElevenLabs call.
+    fallback="ElevenLabs trouble window until $(strftime %H:%M:%S $REPLY)"
+    to_inworld
+  else
+    key=${$(grep '^ELEVENLABS_API_KEY=' ~/.config/voice-actions/env 2>/dev/null)#*=}
+    [[ -n $key ]] || { fallback="no ElevenLabs key"; to_inworld }
+  fi
+fi
+if [[ ! -x $ffplay ]]; then say_it "${fallback:+$fallback; }no ffplay"; exit 0; fi
+request() {  # the url and the body for $engine
+  played=$engine
+  if [[ $engine == kokoro ]]; then
+    url=${VA_KOKORO_URL:-http://127.0.0.1:$VA_KOKORO_PORT/speak}
+    jq -nc --arg text "$plain" --arg voice $VA_KOKORO_VOICE '{text: $text, voice: $voice}' > $work/body.json
+  elif [[ $engine == inworld ]]; then
+    # PCM at 24,000 Hz, ElevenLabs' format here, so the player, last.pcm and replays take it as it is
+    # (decision 12).
+    url=${VA_INWORLD_URL:-https://api.inworld.ai/tts/v1/voice:stream}
+    jq -nc --arg text "$inworld_text" --arg voice $VA_INWORLD_VOICE --arg model $VA_INWORLD_MODEL \
+      '{text: $text, voiceId: $voice, modelId: $model, audioConfig: {audioEncoding: "PCM", sampleRateHertz: 24000}}' \
+      > $work/body.json
+  else
+    jq -nc --arg text "$text" --arg model $VA_ELEVEN_MODEL '{text: $text, model_id: $model}' > $work/body.json
+  fi
+}
+
+# The key goes to curl as a config line on stdin, never on a command line. -w writes its stats to
+# stderr, after any error message. A connection over 3 s or no first byte in VA_ELEVEN_FIRST_BYTE_S
+# (5 s; AO-31) fails and falls back, and so does a stall before any audio. A stream that stalls once
+# its audio has started (curl's -y 5 -Y 1) ends there, keeping what was heard, with no fallback. curl has no
+# first-byte limit (-y counts over the whole transfer), so curl runs as a job and is killed when its
+# header file is still empty at the limit: curl creates it at the start and writes it at the
+# response's first byte, the moment of time_starttransfer (first_byte_s).
+curl_eleven() {  # curl_eleven <curl output args...>
+  print -r -- "header = \"xi-api-key: $key\"" |
+    curl -sS -N --fail -K - -A va-speak --connect-timeout 3 -y 5 -Y 1 -D $work/head -H 'Content-Type: application/json' \
+      --data-binary @$work/body.json -w '%{stderr}\n%{http_code} %{time_starttransfer} %{size_download}\n' \
+      "$@" "$url" 2> $work/curl.err &
+  local job=$! deadline=$(( EPOCHREALTIME + VA_ELEVEN_FIRST_BYTE_S ))
+  while [[ ! -s $work/head ]] && kill -0 $job 2>/dev/null; do
+    if (( EPOCHREALTIME >= deadline )); then : > $work/no_first_byte; kill $job 2>/dev/null; break; fi
+    zselect -t 5
+  done
+  wait_on $job
+}
+# The local server: no key. Its first byte is its first sentence's audio, about 0.1 s warm, so a
+# connection over 1 s or no audio for 3 s fails and falls back.
+curl_kokoro() {  # curl_kokoro <curl output args...>
+  curl -sS -N --fail -A va-speak --connect-timeout 1 -y 3 -Y 1 -D $work/head -H 'Content-Type: application/json' \
+    --data-binary @$work/body.json -w '%{stderr}\n%{http_code} %{time_starttransfer} %{size_download}\n' \
+    "$@" "$url" 2> $work/curl.err < /dev/null
+}
+# Inworld (specs/inworld-fallback.md): its key, already the Base64 credential, to curl on stdin as
+# ElevenLabs' is. Its stream is NDJSON, so curl writes it to a FIFO that bin/va-inworld-pcm reads,
+# decoding each line's audio to the output (-o <file>, or stdout) and noting in $work the first PCM's
+# time, the PCM bytes, the characters billed and an error line. A connection over 3 s or no PCM in
+# VA_INWORLD_FIRST_BYTE_S (2.5 s; decision 4), counted from the first PCM written, not from curl's
+# header, fails and falls back. A stall once audio has started (curl's -y 5 -Y 1) keeps what was
+# heard, as ElevenLabs' does. --fail-with-body hands a 4xx's body to the decoder, which keeps only
+# Inworld's JSON error message from it. Two jobs, each killed by pid at the limit. Returns
+# curl's status when it failed, else the decoder's (3: an error line before any audio).
+curl_inworld() {  # curl_inworld [-o <file>]
+  local fifo=$work/inworld.fifo start=$EPOCHREALTIME cj pj crc prc
+  rm -f $fifo $work/inworld.{first,bytes,chars,error,message}
+  mkfifo $fifo || return 1
+  print -r -- "header = \"Authorization: Basic $inworld_key\"" |
+    curl -sS -N --fail-with-body -K - -A va-speak --connect-timeout 3 -y 5 -Y 1 -H 'Content-Type: application/json' \
+      --data-binary @$work/body.json -w '%{stderr}\n%{http_code} %{time_starttransfer} %{size_download}\n' \
+      "$url" > $fifo 2> $work/curl.err &
+  cj=$!
+  /usr/bin/python3 -I $VA_MAC/bin/va-inworld-pcm $work $start ${1:+$2} < $fifo &
+  pj=$!
+  local deadline=$(( start + VA_INWORLD_FIRST_BYTE_S ))
+  while [[ ! -e $work/inworld.first ]] && kill -0 $pj 2>/dev/null; do
+    if (( EPOCHREALTIME >= deadline )); then : > $work/no_first_byte; kill $cj $pj 2>/dev/null; break; fi
+    zselect -t 5
+  done
+  wait_on $cj; crc=$?
+  wait_on $pj; prc=$?
+  rm -f $fifo
+  (( crc )) && return crc
+  return prc
+}
+curl_tts() { curl_$engine "$@" }
+
+# Test only (VA_SLOW_COPY=1): curl ignores --limit-rate for file://, so copy the file:// source into
+# the .part at 48000 bytes a second, as a slow stream, and write a stand-in for curl's -w line.
+slow_copy() {
+  local in out buf got n=0 first=
+  local -i ahead   # hundredths of a second ahead of 48000 bytes a second
+  exec {in}< ${url#file://} {out}> $part || { print -r -- $'\n000 0 0' > $work/curl.err; return 37 }
+  while sysread -c got -i $in -s 960 buf; do
+    syswrite -o $out -- "$buf"   # -- : audio bytes can start with "-"
+    first=${first:-$EPOCHREALTIME}
+    (( n += got ))
+    (( ahead = (n / 48000.0 - (EPOCHREALTIME - first)) * 100 ))
+    (( ahead > 0 )) && zselect -t $ahead
+  done
+  printf '\n000 %.6f %d\n' $(( ${first:-$t0} - t0 )) $n > $work/curl.err
+}
+# The download: curl writes the .part at full speed, and it is renamed only when curl succeeds.
+download() {
+  if [[ -n ${VA_SLOW_COPY-} ]]; then slow_copy; else curl_tts -o $part; fi
+  local rc=$?
+  (( rc == 0 )) && [[ -s $part ]] && finish pcm $engine
+  : > $work/downloaded
+  return $rc
+}
+download_ended() { [[ -e $work/downloaded ]] || ! kill -0 $dl 2>/dev/null }
+
+# Short speech on its way to ffplay (AO-35): each read passed on at once, its first write's time in
+# $work/first_audio (first_audio_s), and, when the cache was asked and this is its engine, the bytes
+# kept in $work/short.pcm too, saved by cache_keep at the end of the stream, while ffplay still plays
+# it. Fails, saving nothing, when ffplay stops taking them.
+cache_tap() {
+  local buf out= rc
+  [[ -n $cache_file && $engine == $cache_engine ]] &&
+    { sysopen -w -o creat,truncate -u out $work/short.pcm 2>/dev/null || out= }
+  while true; do
+    sysread -s 65536 buf; rc=$?
+    if (( rc )); then
+      (( rc == 5 )) || return   # 5: the end of the stream
+      [[ -n $out ]] && cache_keep
+      return 0
+    fi
+    syswrite -o 1 -- "$buf" || return
+    [[ -e $work/first_audio ]] || print -r -- $EPOCHREALTIME > $work/first_audio
+    [[ -n $out ]] && syswrite -o $out -- "$buf"
+  done
+}
+# A whole download (curl's status 0 in $work/curl.rc, which the stream's first stage writes before its
+# end reaches the tap, and the copy holding every byte curl counted) goes into the cache by a rename
+# there, so no reader sees part of one; $work/cached tells stats.
+cache_keep() {
+  local -a got
+  # A press's TERM waits the few ms until the save is done, so it never leaves a temp file behind.
+  # Only the tap's subshell runs this, so va-speak's own TRAPTERM is untouched.
+  trap '' TERM
+  [[ -s $work/curl.rc && $(<$work/curl.rc) == 0 ]] || return 0
+  # An Inworld stream with an error line after its audio ends with curl's 0, but its audio is cut short.
+  [[ -e $work/inworld.error ]] && return 0
+  stats
+  (( ${size:-0} > 0 )) || return 0
+  zstat -A got +size $work/short.pcm 2>/dev/null && (( got[1] == size )) || return 0
+  mkdir -p -m 700 $cache_dir && cp $work/short.pcm $cache_file.$sysparams[pid] &&
+    mv -f $cache_file.$sysparams[pid] $cache_file && : > $work/cached
+  rm -f $cache_file.$sysparams[pid]
+}
+
+# One try with $engine: stream it and play it, then read curl's stats. `size` is 0 when no audio
+# came. A second try starts clean of the first one's files.
+stream() {
+  guard_stop   # each try, a fallback's included, before its download and player start
+  request
+  rm -f $work/curl.err $work/head $work/no_first_byte $work/first_audio $work/downloaded $work/loop.pid $work/ffplay.pid
+  if [[ $kind == short ]]; then
+    # Short speech streams straight into ffplay, through cache_tap, which keeps a copy for the cache.
+    rm -f $work/curl.rc $work/cached
+    { curl_tts; print -r -- $? > $work/curl.rc } | cache_tap | $play -probesize 32 -analyzeduration 0 $pcm $lead -i - >/dev/null 2>&1
+    [[ -s $work/curl.rc ]] && curl_rc=$(<$work/curl.rc) || curl_rc=1   # curl_tts's status, which is curl's
+  else
+    part=$dir/last.pcm.part
+    : > $part
+    print -r -- $engine > $dir/last.pcm.engine   # the engine downloading, for a resume that follows the .part
+    file=$part lead_ms=$VA_ELEVEN_LEAD_MS
+    playing   # before the download starts, so an X tap in the lead pauses at 0
+    t0=$EPOCHREALTIME
+    download &
+    dl=$!
+    follow $part 0 download_ended
+    wait_on $dl; curl_rc=$?
+    wait_on $player; play_rc=$?
+    unplaying
+  fi
+  stats
+}
+# Why $engine gave no audio, as `reason`. Kokoro's server not running (curl couldn't connect): start
+# it for the next speech, detached from this one's output so a caller reading it doesn't wait.
+no_audio() {
+  reason="curl exit $curl_rc, HTTP ${code:-none}: ${${lines[1]-}:0:120}"
+  # Inworld: an HTTP error (curl exit 22) is its status, with Inworld's JSON error message when its
+  # body was one, never the raw body (it could echo what was sent), and for 401 and 403 the status
+  # alone, since their bodies are undocumented and could echo the key; a 200 stream that failed
+  # before any audio, the decoder's reason (its error line's message, or what it couldn't read).
+  # The auth check comes first, whatever curl's exit: a 403 whose body came whole but whose transfer
+  # was cut short (curl exit 18) has the decoder's message too.
+  if [[ $engine == inworld ]]; then
+    if [[ $code == 40[13] ]]; then
+      reason="HTTP $code"
+    elif (( curl_rc == 22 )); then
+      reason="HTTP ${code:-none}"
+      [[ -s $work/inworld.message ]] && reason+=": ${$(<$work/inworld.message):0:120}"
+    elif [[ -s $work/inworld.error ]]; then
+      reason="HTTP ${code:-none}: ${$(<$work/inworld.error):0:120}"
+    fi
+  fi
+  local limit=$VA_ELEVEN_FIRST_BYTE_S
+  [[ $engine == inworld ]] && limit=$VA_INWORLD_FIRST_BYTE_S
+  [[ -e $work/no_first_byte ]] && reason="no first byte in $limit s"
+  if [[ $engine == kokoro ]] && (( curl_rc == 7 )); then
+    reason="kokoro server not running, starting it; $reason"
+    $VA_MAC/bin/va-tts-server start >/dev/null 2>&1 < /dev/null &!
+  fi
+}
+# The ElevenLabs trouble window (AO-33): ElevenLabs gave no audio, so the items in the next
+# VA_ELEVEN_TROUBLE_S go straight to Inworld, or Kokoro when Inworld can't be tried (decision 4; Inworld
+# has no window of its own). Its end goes to run/eleven-trouble by a rename, since every tab's va-speak
+# reads it. This item's Kokoro try, when it comes to one, starts the server when it finds it down
+# (no_audio), so the items after it find it up. No start here: one before that try could bind the
+# port first and leave the try waiting out curl's 3 s on a server still loading.
+open_trouble() {
+  local end=$(( EPOCHSECONDS + VA_ELEVEN_TROUBLE_S ))
+  print -r -- $end > $VA_RUN/eleven-trouble.$$ && mv -f $VA_RUN/eleven-trouble.$$ $VA_RUN/eleven-trouble
+  trouble_until=$(strftime %H:%M:%S $end)
+}
+trouble_until=
+
+stream
+# No audio from ElevenLabs: Inworld says it (or Kokoro, when it can't be tried), and the trouble
+# window opens.
+if (( ${size:-0} == 0 )) && [[ $engine == eleven ]]; then
+  no_audio
+  open_trouble
+  fallback="eleven: $reason"
+  to_inworld
+  stream
+fi
+# None from Inworld: Kokoro says it. An error line after Inworld's audio started isn't this: the
+# audio heard is kept, and speak.log's reason has the error.
+if (( ${size:-0} == 0 )) && [[ $engine == inworld ]]; then
+  no_audio
+  fallback="${fallback:+$fallback; }inworld: $reason"
+  engine=kokoro
+  stream
+fi
+# None from Kokoro either: say does.
+if (( ${size:-0} == 0 )); then
+  no_audio
+  reason="${fallback:+$fallback; }$reason"
+  [[ $kind == short ]] && { say_it "$reason"; exit 0 }
+  rm -f $dir/last.pcm.part
+  first_byte_s= first_audio_s=
+  dl=
+  say_path "$reason"
+fi
+character_cost
+if [[ $kind == short ]]; then
+  speaklog done
+else
+  (( play_rc == 0 )) && followed_to_end || { speaklog stopped; exit 143 }
+  done_playing
+fi
+printf '%s %.2f %s %s\n' $engine $first ${cost:--} "${fallback:--}"

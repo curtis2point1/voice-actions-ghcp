@@ -1,0 +1,7 @@
+#!/bin/zsh
+# Run the listener's unit tests. The flags let Swift Testing work with only the Command Line Tools.
+source ${0:A:h}/../config.sh
+F=/Library/Developer/CommandLineTools/Library/Developer/Frameworks
+swift test --package-path $VA_MAC/listener --scratch-path $VA_MAC/build \
+  -Xswiftc -F -Xswiftc $F -Xlinker -F -Xlinker $F -Xlinker -rpath -Xlinker $F \
+  -Xlinker -rpath -Xlinker /Library/Developer/CommandLineTools/Library/Developer/usr/lib "$@"

@@ -1,0 +1,75 @@
+{
+  "a_mode" : "parts",
+  "buttons" : {
+    "A" : {
+      "kinds" : [
+        "take",
+        "double",
+        "segment",
+        "send",
+        "drop"
+      ],
+      "shortest_take_ms" : 300
+    },
+    "B" : {
+      "hold_ms" : 500,
+      "kinds" : [
+        "tap",
+        "double",
+        "hold"
+      ]
+    },
+    "L" : {
+      "hold_ms" : 2000,
+      "kinds" : [
+        "tap",
+        "double",
+        "hold"
+      ]
+    },
+    "R" : {
+      "hold_ms" : 500,
+      "kinds" : [
+        "double",
+        "hold"
+      ]
+    },
+    "SELECT" : {
+      "hold_ms" : 500,
+      "kinds" : [
+        "tap",
+        "double"
+      ]
+    },
+    "START" : {
+      "kinds" : [
+        "take"
+      ],
+      "max_take_ms" : 15000,
+      "shortest_take_ms" : 300
+    },
+    "X" : {
+      "hold_ms" : 500,
+      "kinds" : [
+        "tap",
+        "double",
+        "hold"
+      ]
+    },
+    "Y" : {
+      "kinds" : [
+        "tap",
+        "take",
+        "double"
+      ],
+      "shortest_take_ms" : 300
+    }
+  },
+  "double_tap_window_ms" : 400,
+  "dpad" : [
+    "left",
+    "right",
+    "up",
+    "down"
+  ]
+}

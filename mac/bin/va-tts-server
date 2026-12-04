@@ -1,0 +1,68 @@
+#!/bin/zsh
+# va-tts-server [start|stop|status]
+# The Kokoro server (tts/kokoro-server.py) for va-speak's kokoro engine, on 127.0.0.1:$VA_KOKORO_PORT,
+# run on the mlx-audio uv tool's Python and logging to run/kokoro.log.
+# start: launches it detached (setsid, as va-start does), unless one is running, and waits until it
+# answers, loaded and warm (up to 60 s). Prints "running" or "started"; exits 1 if it doesn't come up.
+# stop: stops it, by pid (pids, below); prints "stopped". va-start runs it before every listener start
+# in a mode with no kokoro engine.
+# status: prints "running" (it answers), "starting" (its process is up but doesn't answer yet) or
+# "stopped", and exits 0, 3 or 1.
+source ${0:A:h}/../config.sh
+zmodload zsh/zselect
+server=$VA_MAC/tts/kokoro-server.py
+log=$VA_RUN/kokoro.log
+# Its process, by its command line's shape as start launches it: a python first, then -I and the
+# script's path (<python> -I <server> <port> <model> <voice>). Never `pgrep -f`/`pkill -f` on the path,
+# which would match any process whose command line merely mentions it, such as a summary call carrying
+# a turn's text (as va-stop). Prints each pid; fails when there is none.
+pids() {
+  local pid args first rc=1
+  ps -axww -o pid=,args= | while read -r pid args; do
+    first=${args%% *}
+    if [[ ${first:t} == python* && ${args#$first} == " -I $server "* ]]; then print -r -- $pid; rc=0; fi
+  done
+  return rc
+}
+answers() { curl -s -m 1 -o /dev/null --fail -A va-tts-server http://127.0.0.1:$VA_KOKORO_PORT/health }
+# Its process is up: the one start launched, by its PID, or any pids finds. pids alone misses a
+# launch for a moment, until perl has exec'd Python (pgrep missed one before the fork had exec'd perl,
+# 16 of 40 tries, 2026-11-13).
+launched=
+alive() { [[ -n $launched ]] && kill -0 $launched 2>/dev/null || pids >/dev/null }
+wait_up() {  # wait_up <tenths>: until it answers, or its process is gone, or time is up
+  repeat $1; do
+    answers && return 0
+    alive || return 1
+    zselect -t 10
+  done
+  return 1
+}
+
+case ${1-} in
+  start)
+    answers && { print running; exit 0 }
+    if ! pids >/dev/null; then
+      python=$(uv tool dir 2>/dev/null)/mlx-audio/bin/python
+      [[ -x $python ]] || { print -u2 "va-tts-server: no mlx-audio uv tool (mac/README.md, Kokoro)"; exit 1 }
+      mkdir -p $VA_RUN
+      perl -MPOSIX -e 'setsid(); exec @ARGV' $python -I $server $VA_KOKORO_PORT $VA_KOKORO_MODEL $VA_KOKORO_VOICE \
+        >> $log 2>&1 < /dev/null &!
+      launched=$!
+    fi
+    wait_up 600 || { print -u2 "va-tts-server: didn't start; see $log"; exit 1 }
+    print started ;;
+  stop)
+    if pids >/dev/null; then
+      for pid in $(pids); do kill $pid 2>/dev/null; done
+      repeat 50; do pids >/dev/null || break; zselect -t 10; done
+      print "$(date +%H:%M:%S) stopped by va-tts-server" >> $log
+    fi
+    print stopped ;;
+  status)
+    if answers; then print running
+    elif pids >/dev/null; then print starting; exit 3
+    else print stopped; exit 1
+    fi ;;
+  *) print -u2 "usage: va-tts-server start|stop|status"; exit 64 ;;
+esac

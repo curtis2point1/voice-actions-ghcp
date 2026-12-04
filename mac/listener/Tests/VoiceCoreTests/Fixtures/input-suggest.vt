@@ -1,0 +1,50 @@
+[?1000h[?1002h[?1003h[?1004h[?1006h[?1049h[?2004h[?2031h
+[0m[38;5;9m ▐[0m[38;5;9m[48;5;0m▛███▛█   [0m[1mClaude Code [0m[2m[38;5;7mv2.1.322[0m
+[0m[38;5;9m▝▜[0m[38;5;9m[48;5;0m█████[0m[38;5;9m█▀  [0m[2m[38;5;7mOpus 5.5 with high effort · Claude Pro[0m
+[0m[38;5;9m ▝▝   ▝▝   [0m[2m[38;5;7m~/dev/personal/voice-actions[0m
+
+
+[0m[38;5;7m[48;5;8m❯[0m[48;5;8m [0m[38;5;15m[48;5;8m/clear[0m[48;5;8m                                                                                                                                                  [0m
+
+[0m[38;5;7m[48;5;8m❯ [0m[38;5;15m[48;5;8mTesting, one, two, three.[0m[48;5;8m                                                                                                                               [0m
+
+[0m[38;5;15m⏺ [0mI hear you: "Testing, one, two, three" came through.
+
+[0m[2m[38;5;7m✻ Baked for 7s · done 1:12 PM[0m
+
+[0m[38;5;7m[48;5;8m❯[0m[48;5;8m [0m[38;5;15m[48;5;8m/restart[0m[48;5;8m [0m
+[0m[2m[38;5;7m  ⎿  [0mSession resumed
+
+[0m[38;5;7m[48;5;8m❯ [0m[38;5;15m[48;5;8mDisplay a suggestion for the next prompt. This is a test, so display anything.[0m[48;5;8m                                                                          [0m
+
+[0m[38;5;15m⏺ [0mHere's a suggestion for your next prompt:
+
+  [0m[2m▎ [0m[1m[3mCheck the Mac voice listener's status and tell me which Supacode tab it's following.[0m
+
+[0m[2m[38;5;7m✻ Worked for 2s · done 1:41 PM[0m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+[0m[38;5;7m─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── test ─[0m
+❯ [0m[2mcheck the voice listener status[0m
+[0m[38;5;7m──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+  [0m[2m[38;5;7m[Opus 5.5] [5%] [personal/voice-actions] [main*][0m
+  [0m[38;5;11m⏵⏵ auto mode on[0m[2m[38;5;7m (shift+tab to cycle)[0m[>4;2m[47;3H[0m[=5;1u(B]7;kitty-shell-cwd://mac/Users/user/dev/personal/voice-actions\

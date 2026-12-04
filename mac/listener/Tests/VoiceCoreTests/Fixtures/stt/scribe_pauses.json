@@ -1,0 +1,156 @@
+{
+ "language_code": "eng",
+ "language_probability": 1.0,
+ "text": "I asked Claude about the supercode tabs. And then it answered.",
+ "words": [
+  {
+   "text": "I",
+   "start": 0.04,
+   "end": 0.14,
+   "type": "word",
+   "logprob": -4.172316494077677e-06
+  },
+  {
+   "text": " ",
+   "start": 0.14,
+   "end": 0.22,
+   "type": "spacing",
+   "logprob": -0.0023503080010414124
+  },
+  {
+   "text": "asked",
+   "start": 0.22,
+   "end": 0.44,
+   "type": "word",
+   "logprob": -0.0023503080010414124
+  },
+  {
+   "text": " ",
+   "start": 0.44,
+   "end": 0.5,
+   "type": "spacing",
+   "logprob": -0.00018940561858471483
+  },
+  {
+   "text": "Claude",
+   "start": 0.5,
+   "end": 0.76,
+   "type": "word",
+   "logprob": -0.00018940561858471483
+  },
+  {
+   "text": " ",
+   "start": 0.76,
+   "end": 0.76,
+   "type": "spacing",
+   "logprob": -0.00016330339713022113
+  },
+  {
+   "text": "about",
+   "start": 2.88,
+   "end": 3.12,
+   "type": "word",
+   "logprob": -0.00016330339713022113
+  },
+  {
+   "text": " ",
+   "start": 3.12,
+   "end": 3.14,
+   "type": "spacing",
+   "logprob": -1.1920928244535389e-07
+  },
+  {
+   "text": "the",
+   "start": 3.16,
+   "end": 3.24,
+   "type": "word",
+   "logprob": -1.1920928244535389e-07
+  },
+  {
+   "text": " ",
+   "start": 3.24,
+   "end": 3.28,
+   "type": "spacing",
+   "logprob": -0.5488454103469849
+  },
+  {
+   "text": "supercode",
+   "start": 3.3,
+   "end": 3.7,
+   "type": "word",
+   "logprob": -0.4162325726615058
+  },
+  {
+   "text": " ",
+   "start": 3.7,
+   "end": 3.76,
+   "type": "spacing",
+   "logprob": -0.00160624657291919
+  },
+  {
+   "text": "tabs.",
+   "start": 3.76,
+   "end": 4.14,
+   "type": "word",
+   "logprob": -0.027107785735279322
+  },
+  {
+   "text": " ",
+   "start": 4.14,
+   "end": 4.14,
+   "type": "spacing",
+   "logprob": -4.446407547220588e-05
+  },
+  {
+   "text": "And",
+   "start": 10.28,
+   "end": 10.36,
+   "type": "word",
+   "logprob": -4.446407547220588e-05
+  },
+  {
+   "text": " ",
+   "start": 10.36,
+   "end": 10.4,
+   "type": "spacing",
+   "logprob": -5.245195097813848e-06
+  },
+  {
+   "text": "then",
+   "start": 10.4,
+   "end": 10.52,
+   "type": "word",
+   "logprob": -5.245195097813848e-06
+  },
+  {
+   "text": " ",
+   "start": 10.52,
+   "end": 10.54,
+   "type": "spacing",
+   "logprob": -9.929640509653836e-05
+  },
+  {
+   "text": "it",
+   "start": 10.54,
+   "end": 10.62,
+   "type": "word",
+   "logprob": -9.929640509653836e-05
+  },
+  {
+   "text": " ",
+   "start": 10.62,
+   "end": 10.68,
+   "type": "spacing",
+   "logprob": -9.298280929215252e-06
+  },
+  {
+   "text": "answered.",
+   "start": 10.68,
+   "end": 11.04,
+   "type": "word",
+   "logprob": -0.00018261094939791493
+  }
+ ],
+ "transcription_id": "LpiUSXzfkecHssKIP9Ro",
+ "audio_duration_secs": 11.0669375
+}

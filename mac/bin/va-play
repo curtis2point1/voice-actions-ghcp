@@ -1,0 +1,66 @@
+#!/bin/zsh
+# va-play <command> [args...]: run a command that makes a sound (a test tone, a voice sample, a
+# hand-run va-speak) as one item of the speech queue (bin/va-queue.sh), so it never plays over a
+# summary or a permission request and they never play over it. It takes a summary's place in the
+# queue (priority 1, by its own start), waits for its turn as a summary does (speech playing, a take,
+# a press's hold), and runs the command holding run/queue.lock, so queued speech waits until it ends.
+# A take that starts while it plays (the listener's run/recording) stops the command, so the sound
+# never records into the take. The speaker guard (run/speaker-guard, specs/controller-lock.md) holds
+# it and stops it as a take does. A command that plays on the Mac whatever the mode (a tone, `say`,
+# `afplay`) is guarded in the phone's Mac mode too, where it plays nothing and exits at once rather
+# than holding the queue's head ahead of the phone's items; a va-speak (or the switch back's
+# va-front-check, which runs one), whose items go to the phone in Mac mode and which guards its own
+# local play, is guarded as the queue's other items are. One "kind":"queue" line in run/speak.log,
+# item "play", at its turn.
+# Exits with the command's status (143 when a take or the guard stopped it); 75 when nothing played: its wait passed
+# the queue's deadline (VA_QUEUE_SUMMARY_CAP_S, 120 s), the speaker guard holding it included, the
+# guard in Mac mode for a local command, or the guard came on at the last look; 64 with no command.
+(( $# )) || { print -u2 "usage: va-play <command> [args...]"; exit 64 }
+source ${0:A:h}/../config.sh
+zmodload zsh/datetime
+START=$EPOCHREALTIME
+# A command other than va-speak or va-front-check plays on the Mac whatever the mode, so the guard
+# covers it in Mac mode too (vq_guard's VQ_PLAYS_HERE).
+[[ ${1:t} == (va-speak|va-front-check) ]] || VQ_PLAYS_HERE=1
+source $VA_MAC/bin/va-queue.sh
+vq_join 1 play
+trap 'rm -f -- $VQ_TICKET' EXIT
+# In Mac mode a guarded local command ends its wait at once: held, it would stay first in the queue
+# and hold the phone's summaries behind it.
+unguarded() { ! [[ -n ${VQ_PLAYS_HERE-} && -e $VQ_GUARD && -e $VQ_REMOTE ]] }
+if ! vq_wait guarded unguarded; then
+  vq_leave $VQ_RESULT
+  print -u2 "va-play: $VQ_RESULT after ${VQ_WAITED_S} s in the speech queue; nothing played"
+  exit 75
+fi
+vq_leave played
+# The last look fails only when the speaker guard came on since the turn (specs/controller-lock.md, D6).
+if ! vq_settle true; then
+  vq_release
+  vq_leave guarded
+  print -u2 "va-play: the speaker guard came on; nothing played"
+  exit 75
+fi
+# The command and every process under it, collected before any is killed (its parent first, so it
+# starts no more), so a script's afplay or say stops too.
+proc_tree() { local c; print -r -- $1; for c in $(pgrep -P $1); do proc_tree $c; done }
+"$@" &
+pid=$!
+while kill -0 $pid 2>/dev/null; do
+  if vq_recording; then
+    kill $(proc_tree $pid) 2>/dev/null
+    print -u2 "va-play: a take started; stopped $1"
+    break
+  fi
+  # The guard coming on while it plays stops it as a take does: the listener's stop kills only
+  # va-speak and say, not a command's afplay or ffplay.
+  if vq_guard; then
+    kill $(proc_tree $pid) 2>/dev/null
+    print -u2 "va-play: the speaker guard came on; stopped $1"
+    break
+  fi
+  zselect -t $VQ_POLL_CS
+done
+wait $pid; rc=$?
+vq_release
+exit $rc

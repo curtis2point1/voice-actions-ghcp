@@ -1,0 +1,811 @@
+#!/bin/zsh -f
+# va-agent-home copilot [--target <dir>] [--model <id>] [--check]
+# va-agent-home claude [--target <dir>] [--check] [--take <path>]... [<path>...]
+# va-agent-home home --agent claude|copilot [--target <dir>] [--home <path>] [--yes] [--check]
+# home: the ai-ops catalog, mac/agent-home/ai-ops/, into this Mac's home repo (its block below).
+# The two shared catalogs (specs/shared-claude-catalog.md; mac/agent-home/README.md). The Copilot tree,
+# mac/agent-home/copilot/, is built in this repo from the Claude tree and the Copilot layer by
+# mac/bin/va-copilot-build (specs/one-instruction-set.md, decision 19), committed, and installed by this
+# script into Copilot's folder (specs/archive/agent-home.md). The Claude tree, mac/agent-home/claude/, is a distribution copy of
+# claude-config (~/.claude, the master since decision 8): this script exports it from there into this
+# checkout's tree, and writes nothing in ~/.claude. A cloner's own ~/.claude gets the tree through the
+# "Claude catalog" part of /ops-voice setup (/ops-voice setup catalog), not through this script.
+#
+# copilot: the target is --target, else $COPILOT_HOME, else ~/.copilot, and must be the top of a git
+# repo: git is the backup, so a rollback is `git -C <target> revert <install commit>`. It copies each
+# file the tree tracks (git ls-files, so untracked leftovers stay behind), overwriting, removes the
+# retired paths below, stages only those paths and commits once in the target, "Install voice-actions
+# agent home (copilot) at <rev>", naming this checkout's commit (with -dirty when the tree has
+# uncommitted changes). With nothing changed it makes no commit and says so. It refuses, changing
+# nothing, when any path it would write or remove has uncommitted changes in the target, so a hand edit
+# there is never overwritten; other paths (session state, logs, settings.json, other agents and skills)
+# never block it. A target's own skills/ops-coordinator/personal-home.json is kept, never copied over:
+# it is the machine's routing to its home, not part of the release (specs/archive/home-queue.md,
+# decision 12). The tree holds none since specs/agent-names-and-home.md step 6 (its old copy named an
+# older home): the home part writes a Mac's own where it has none.
+# Before AO-52 (specs/one-instruction-set.md) it was skills/fd-coordinator/personal-home.json: a
+# target with that file and none at the new path gets a copy there, unchanged, in the install's
+# commit (the copied list), and keeps the old one. No install renames, converts or deletes an fd-
+# asset (decision 11): the tree's old fd- files stay where they are, the leftovers list below, which
+# --check reports as "delete by hand" without failing, for Curtis to delete by hand.
+# Before the renames of specs/shared-claude-catalog.md (decision 1b) the home file was
+# skills/fd-coordinate/personal-home.json: a target with that file and neither newer one has it
+# moved to the new path, unchanged, in the install's commit (the moved list), and the retired list
+# removes the other files the tree owned under the old names, leaving any file it never owned there,
+# with the folders the removals leave empty.
+# Then it links the ops-voice skill (specs/agent-names-and-home.md, step 4; decisions 12 and 14): the
+# target's skills/ops-voice, a symlink to this main checkout's mac/ops-voice/, ignored by the tree's
+# .gitignore (link_voice, below; skipped with a note from a worktree). It refuses, changing nothing,
+# when this Mac's config.local.sh names the agents it installs (VA_INSTALL_AGENTS, decision 26) without
+# copilot (with --check too), and when this checkout is under ~/Downloads/, the transfer copy. Last,
+# the home part with --refresh (refresh_home, below): only a home already set up is touched.
+# --model <id>: each agent file, agents/*.md (*.agent.md or a plain .md), is installed with the model:
+# line of its frontmatter (between its first two --- lines) set to model: <id>, for a Mac whose Copilot
+# plan lacks the tree's models (this Mac's gpt-6.1-terra until 2026-11-20; specs/archive/mac-agent-switch.md,
+# decision 9); a file without one is copied as it is. The commit's message adds "with model <id>".
+# --check: installs nothing and writes nothing, in the target or anywhere else (every git call on the
+# target is --no-optional-locks, so it never rewrites the target's index): it compares each file the
+# tree tracks, with --model's rewrite when given, against the target's copy, and prints one line per
+# stale or missing file and per retired path still present, skipping the kept paths, then a "delete by
+# hand:" line per leftover still there, which doesn't count against it. bin/va-check runs it. Exits 0
+# when installed or already current (with --check: current, leftovers or not), 1 on a refusal, a
+# failed step or (with --check) anything stale, missing or retired, 64 on bad usage.
+#
+# claude, the export (step 13a; decisions 9, 10, 13, 14 and 16; a tier 4 path: the only way from
+# private claude-config into this pushed repo). The target is --target, else ~/.claude: the
+# claude-config repo it reads, never writes. It reads only the target's HEAD (git ls-tree for the file
+# set and modes, git cat-file for the bytes), never its working files, so an uncommitted edit there
+# isn't taken; such edits on the units' paths are printed as a note.
+# - The units: each skills/<name>/ folder in the tree and each other tree file, plus each <path> given:
+#   a new shared asset, a skill folder (skills/<name>) or one file, which then stays a unit (decision
+#   14). The file set is what the target's HEAD tracks under the units: a file added there is added to
+#   the tree, a file gone there goes from the tree, and each mode follows the target's. Nothing outside
+#   the units is read (settings.json, commands/, home.json, any other skill).
+# - Decision 9 (R1): no exceptions. The result is the target's HEAD exactly.
+# - Refusals, each before anything is written, in either repo: the target isn't the top of a git repo,
+#   or doesn't hold the commit the newest "Claude-config: <sha>" trailer in this checkout's log of the
+#   tree names (the master check: a cloner's own ~/.claude fails it), or its HEAD doesn't descend from
+#   that commit; a <path> the target's HEAD lacks, that isn't a skill folder or a file, or that is
+#   private or claude-config's own by rule (settings.json, home.json, commands/, README.md, .gitignore);
+#   a --take path is matched as a literal path, never a pattern; uncommitted changes in this checkout under the tree; a unit
+#   the target's HEAD lacks (a removal from the tree is meant to be a commit by hand); a unit entry
+#   that isn't a plain or executable file (a symlink, a submodule); a file to be written that matches
+#   the Claude-side name check (fd-[a-z] or a .copilot/ asset folder; the session-state line doesn't
+#   match, nor do the four kept names .fd-docs.yaml, .fd-kb.yaml, .fd-docs- and
+#   fd-docs.instructions.md, specs/knowledge-management.md H1), named by path and line only; a new tree path this repo's git ignores; and the tree being
+#   ahead: a tree path that a commit in this checkout without a Claude-config: trailer changed since
+#   the newest commit carrying one (both from the path-limited log of the tree), and whose content,
+#   presence or mode differs from the target's HEAD. That is an edit made in the tree. The refusal lists
+#   each with those commits: bring the edit into claude-config first, or, where claude-config's copy
+#   should win, rerun with --take <path> for it after reading both copies.
+# - Then (E2): it writes the changed files, removes the gone ones, stages only those tree paths, and
+#   prints the staged stat and the commit message, whose last paragraph is the trailer
+#   "Claude-config: <the target's HEAD>". It never commits: the session reads the staged diff and the
+#   message in full for keys, tokens, connection strings and private names, and on a find runs
+#   `git restore --staged --worktree -- mac/agent-home/claude` and stops; otherwise it commits with
+#   that message (mac/agent-home/README.md). With nothing to change it stages nothing and says the tree
+#   is current with the target's HEAD.
+# - --check: writes nothing anywhere (every git call on both repos is --no-optional-locks). It compares
+#   the tree's working files with the target's HEAD and prints one line per path that differs:
+#   "behind:" (both have it, the bytes or mode differ), "missing:" (the target has it, the tree
+#   doesn't), "extra:" (the tree has it, the target doesn't) or, for any of these that the tree changed
+#   itself (the ahead rule), "edited in the tree:". The master check still applies; uncommitted tree
+#   changes don't refuse. bin/va-check runs it.
+# Exits 0 when staged or already current (with --check: current), 1 on a refusal, a failed step or
+# (with --check) any line, 64 on bad usage (--model and --export included).
+emulate -L zsh
+setopt pipe_fail extended_glob
+
+usage() {
+  print -u2 "usage: va-agent-home copilot [--target <dir>] [--model <id>] [--check]"
+  print -u2 "       va-agent-home claude [--target <dir>] [--check] [--take <path>]... [<path>...]"
+  print -u2 "       va-agent-home home --agent claude|copilot [--target <dir>] [--home <path>] [--yes] [--check]"
+  exit 64
+}
+# relpath <path>: a path below a tree, its trailing slashes dropped, or bad usage.
+relpath() {
+  local p=${1%%/##}
+  [[ -n $p && $p != (/*|-*|*//*) && /$p/ != */(.|..)/* ]] || usage
+  REPLY=$p
+}
+[[ ${1-} == (copilot|claude|home) ]] || usage
+agent=$1
+shift
+target= model= check= takes=() named=() hagent= given= yes= refresh=
+while (( $# )); do
+  case $1 in
+    --target) (( $# >= 2 )) && [[ -n $2 ]] || usage; target=$2; shift 2 ;;
+    --agent) [[ $agent == home ]] && (( $# >= 2 )) && [[ $2 == (claude|copilot) ]] || usage; hagent=$2; shift 2 ;;
+    --home) [[ $agent == home ]] && (( $# >= 2 )) && [[ $2 == /?* ]] || usage; given=${2%%/##}; shift 2 ;;
+    --yes) [[ $agent == home ]] || usage; yes=1; shift ;;
+    # The Copilot install's own call (below): the home part runs only on a home already set up.
+    --refresh) [[ $agent == home ]] || usage; refresh=1; shift ;;
+    # An id starts with a letter or digit, so a missing one (--model $UNSET --check) is bad usage, not a model.
+    --model) [[ $agent == copilot ]] && (( $# >= 2 )) && [[ $2 == [[:alnum:]][[:alnum:]._-]# ]] || usage; model=$2; shift 2 ;;
+    --check) check=1; shift ;;
+    --take) [[ $agent == claude ]] && (( $# >= 2 )) || usage; relpath $2; takes+=($REPLY); shift 2 ;;
+    -*) usage ;;
+    *) [[ $agent == claude ]] || usage; relpath $1; named+=($REPLY); shift ;;
+  esac
+done
+[[ $agent != home || -n $hagent ]] || usage
+
+repo=${0:A:h:h:h}
+self=${0:A}   # $0 inside a function is the function's name
+src=mac/agent-home/$agent
+# The Copilot tree's lists (bin/va-update keeps the same five; mac/test/va-update.sh compares them).
+# Paths the tree no longer owns: fd-work, then the files under the four names decision 1b renamed, as
+# the tree tracked them before the renames (files, not folders, so a file it never owned stays).
+# It gains no fd- entry (specs/one-instruction-set.md, decision 11): no install deletes an fd- asset.
+# Last, the files of AO-52's Copilot-only ops-knowledge that its rebuild from the Claude tree dropped
+# (specs/knowledge-management.md, step 4), so no Mac keeps the old contract beside the new skill.
+retired=(skills/fd-work skills/fd-coordinate/references/assignments.md
+  agents/fd-adversarial-reviewer.md agents/fd-docs-researcher.agent.md agents/fd-qa-runner.agent.md
+  skills/fd-coordinate/SKILL.md skills/fd-coordinate/personal-home.json
+  skills/fd-coordinate/references/continuity.md skills/fd-coordinate/references/evidence-worker.md
+  skills/fd-coordinate/references/handoffs.md skills/fd-coordinate/references/home.md
+  skills/fd-coordinate/references/queue.md skills/fd-coordinate/references/refresh.md
+  skills/fd-coordinate/references/review.md skills/fd-coordinate/references/synthesize.md
+  skills/ops-knowledge/.gitignore skills/ops-knowledge/references/contract.md
+  skills/ops-knowledge/references/edit.md skills/ops-knowledge/references/helper.md
+  skills/ops-knowledge/references/helper-read.md skills/ops-knowledge/references/helper-write.md
+  skills/ops-knowledge/references/rename.md skills/ops-knowledge/references/resolve.md
+  skills/ops-knowledge/references/write.md skills/ops-knowledge/tests/fixtures/engagement.sql
+  skills/ops-knowledge/tests/fixtures/example.ipynb skills/ops-knowledge/tests/fixtures/loader.py
+  skills/ops-knowledge/tests/fixtures/personal-update.md skills/ops-knowledge/tests/fixtures/personal.md
+  skills/ops-knowledge/tests/fixtures/repository.md)
+# The Mac's own home files (specs/archive/home-queue.md, decision 12), never written over or counted
+# as the tree's: the coordinator's at its ops- path since AO-52, and at its fd- path before it.
+kept=(skills/ops-coordinator/personal-home.json skills/fd-coordinator/personal-home.json)
+# moved[i]: kept[i]'s path before the renames of specs/shared-claude-catalog.md (decision 1b), moved to
+# kept[i] where the target has only the old one (that old folder is retired). copied[i]: kept[i]'s
+# path before AO-52, copied to kept[i] unchanged where the target has it and not kept[i], and left in
+# place (decision 11): the old file is one of the leftovers below.
+moved=(skills/fd-coordinate/personal-home.json)
+copied=(skills/fd-coordinator/personal-home.json)
+# The leftovers: every path the tree installed under its fd- names before AO-52 (decision 11), each
+# left in place by the install and listed by --check as "delete by hand" when present, without
+# failing; Curtis deletes them by hand, committed in the target's git. The old home file counts only
+# once its copy is at the new path.
+leftovers=(
+  agents/{fd-coordinator.agent.md,fd-deep-think.agent.md,fd-generalist.agent.md,fd-qa.agent.md,fd-repo-researcher.agent.md,fd-researcher.agent.md,fd-reviewer.md,fd-talk.agent.md}
+  instructions/{fd-core.instructions.md,fd-memory.instructions.md}
+  skills/fd-commit/SKILL.md
+  skills/fd-coordinator/SKILL.md skills/fd-coordinator/personal-home.json
+  skills/fd-coordinator/references/{continuity.md,evidence-worker.md,handoffs.md,home.md,queue.md,refresh.md,review.md,synthesize.md}
+  skills/fd-explain/SKILL.md
+  skills/fd-handoff/{SKILL.md,close-old-tab.sh,names.py}
+  skills/fd-knowledge/{.gitignore,SKILL.md}
+  skills/fd-knowledge/assets/fd-docs.instructions.md
+  skills/fd-knowledge/references/{add.md,contract.md,edit.md,helper-read.md,helper-write.md,helper.md,init.md,read.md,rename.md,resolve.md,write.md}
+  skills/fd-knowledge/scripts/docs.py
+  skills/fd-knowledge/tests/{README.md,test_docs.py,test_handoff.py}
+  skills/fd-knowledge/tests/fixtures/{engagement.sql,example.ipynb,loader.py,personal-update.md,personal.md,repository.md}
+  skills/fd-next-step/SKILL.md
+  skills/fd-orchestrator/{SKILL.md,spoken.jq}
+  skills/fd-session/SKILL.md
+  skills/fd-session/references/{all.md,name-lookup.md,recap.md,recent.md,single-session.md}
+  skills/fd-spec/{SKILL.md,spec-template.md}
+  skills/fd-spec/references/{checkpoint.md,create.md,design.md,execute.md,refine.md,restart.md,select-spec.md,write-spec.md}
+  skills/fd-spec/scripts/resolve-spec.py
+  skills/fd-tabs/SKILL.md skills/fd-talk/SKILL.md skills/fd-workshop/SKILL.md
+  skills/fd-write-ai-assets/SKILL.md
+  skills/fd-write-ai-assets/references/{agents.md,instruction-files.md,skills.md})
+if [[ $agent == copilot || $hagent == copilot ]]; then
+  target=${target:-${COPILOT_HOME:-$HOME/.copilot}}
+else
+  target=${target:-$HOME/.claude}
+fi
+tgit() { git --no-optional-locks --literal-pathspecs -C $target "$@" }
+sgit() { git --no-optional-locks --literal-pathspecs -C $repo "$@" }
+die() { print -u2 -r -- "va-agent-home: $*"; exit 1 }
+note() { print -u2 -r -- "va-agent-home: note: $*" }
+
+# chosen_or_die <agent> <act>: the agents this Mac installs (specs/agent-names-and-home.md, decision
+# 26; config.sh's VA_INSTALL_AGENTS), read from this checkout's config in a subshell, so no other
+# setting reaches this script. A recorded choice without <agent> refuses; a Mac with no line goes on.
+chosen_or_die() {
+  local chosen=
+  [[ -r $repo/mac/config.sh ]] &&
+    chosen=$(zsh -fc 'source $1 >/dev/null 2>&1; (( ${+VA_INSTALL_AGENTS} )) && print -r -- "set ${VA_INSTALL_AGENTS[*]}"' va-agent-home $repo/mac/config.sh)
+  [[ $chosen == set* && " ${chosen#set} " != *" $1 "* ]] &&
+    die "$1 isn't among this Mac's agents (VA_INSTALL_AGENTS=(${${chosen#set}# }) in $repo/mac/config.local.sh); nothing $2"
+  return 0
+}
+
+if [[ $agent == home ]]; then
+  # The home part (specs/agent-names-and-home.md, step 6; decisions 16, 17, 20 and 26): the ai-ops
+  # catalog, mac/agent-home/ai-ops/, installed into this Mac's home repo for one agent. The home is
+  # the folder the agent's home file names (Copilot's skills/ops-coordinator/personal-home.json in its
+  # folder; Claude Code's ~/.claude/home.json), or --home's. A Copilot folder with only the file at its
+  # fd-coordinator path, from before AO-52, has that one read as the home and never written: the next
+  # Copilot install copies it to the new path (specs/one-instruction-set.md, decisions 11 and 15). It writes:
+  # - QUEUE.md and projects.json, each only where the home has none, never changed once there;
+  # - the queue section, ops-queue-section.md, as a marked block in the home's CLAUDE.md: the file
+  #   made when missing; the block replaced between its marks; with no marks, the old one-line queue
+  #   bullet ("- `QUEUE.md` ...", ai-ops' before step 9's run) replaced by it, else the block appended.
+  #   Text outside the marks is never changed;
+  # - for --agent copilot, the catalog's Copilot-form skills, github/skills/ in the catalog (an inert
+  #   name, so nothing there loads in this repo), as .github/skills/ under their real names, refreshed
+  #   every run. Claude Code has no form of them yet (decision 15), so --agent claude writes none.
+  # A missing home is made (mkdir, git init); one that isn't a git repo's top, and not empty, refuses.
+  # It refuses, writing nothing, when a path it would write has uncommitted changes in the home, or an
+  # owned one does (the .github/skills/ files; of CLAUDE.md only the block, HEAD's against the working
+  # copy's, so Curtis's uncommitted text outside the marks never blocks it), waits up to 5 s for a
+  # held index.lock, then commits only those paths there, "Install voice-actions home (<agent>) at <rev>" (Curtis's go,
+  # 2026-11-20: git is the backup, as in the Copilot home). Then the home file: written naming the home
+  # where there is none (the Copilot one committed by path in its folder; ~/.claude/home.json written
+  # only, claude-config's own); an existing one is kept, and a different --home refuses, except that
+  # --yes points Copilot's at it (a Mac's move from an older home, step 8).
+  # With no home file and no --home it writes nothing and prints the default to confirm: a script run
+  # from an agent's shell can't ask (no terminal), so the session asks the user and reruns with --home.
+  # --refresh is the Copilot install's call after every install (va-update apply's too): it runs only
+  # on a home already set up, whose CLAUDE.md holds the block, and otherwise only notes how to set one
+  # up. So an install never writes into a home nobody chose for this, such as an older
+  # home its home file still names, until `home --yes` points it at the new ai-ops (Curtis's go,
+  # 2026-11-20). --check writes nothing and prints one line per thing out of date, exit 1 on any.
+  cat=mac/agent-home/ai-ops
+  act=installed; [[ -n $check ]] && act=checked
+  chosen_or_die $hagent $act
+  if [[ $hagent == copilot ]]; then hfile=$target/$kept[1]
+  else hfile=$target/home.json
+  fi
+  # hread: the file the home is read from, the old fd- one where only it is there (decision 15).
+  hread=$hfile
+  [[ $hagent == copilot && ! -e $hfile && -f $target/$copied[1] ]] && hread=$target/$copied[1]
+  common=$(sgit rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || die "$repo is not a git checkout"
+  default=${common:h:h}/ai-ops   # decision 20: beside the voice-actions clone
+  # Only the main checkout installs into a home, as only it makes the ops-voice link: a worktree's
+  # (a worker's branch, a scratch install of a copy of this Mac's ~/.copilot, whose home file names
+  # the real home) would commit its unlanded catalog there. Its refresh notes and goes on; an
+  # explicit run refuses, writing nothing (the tier 4 review, 2026-11-20). --check only reads.
+  if [[ -z $check && ${common:h:A} != ${repo:A} ]]; then
+    [[ -n $refresh ]] && { note "the home part didn't run: $repo is a worktree; it runs from the main checkout, ${common:h}"; exit 0 }
+    die "$repo is a worktree: run the home part from the main checkout, ${common:h}; nothing written"
+  fi
+  have=
+  if [[ -f $hread ]]; then
+    have=$(jq -r '.home // empty' $hread 2>/dev/null)
+    [[ -n $have ]] || die "$hread names no home (no \"home\" field); nothing $act"
+  fi
+  if [[ -n $given ]]; then home=$given
+  elif [[ -n $have ]]; then home=$have
+  elif [[ -n $refresh ]]; then
+    note "no home file, $hfile, so the home part didn't run; to set up a home: $repo/mac/bin/va-agent-home home --agent $hagent --home <path> (default $default)"
+    exit 0
+  elif [[ -n $check ]]; then print -r -- "missing: the home file $hfile"; exit 1
+  else
+    die "no home file, $hfile: ask where the home goes (default: $default), then rerun with --home <path>; nothing written"
+  fi
+  # A home file's path must be absolute (--home's already is): a ~/ or relative one would be made
+  # relative to the folder this runs in (the tier 4 review, lesser 6).
+  if [[ $home != /* ]]; then
+    [[ -n $refresh ]] && { note "$hfile names $home, not an absolute path, so the home part didn't run"; exit 0 }
+    die "$hfile names $home, not an absolute path: correct it, or rerun with --home <absolute path>; nothing $act"
+  fi
+  repoint=
+  if [[ -n $have && $home != $have ]]; then
+    if [[ -n $check ]]; then print -r -- "the home file $hread names $have, not $home"; exit 1
+    elif [[ $hagent == claude ]]; then die "$hfile names $have and is kept (claude-config's own on Curtis's Mac); nothing written"
+    elif [[ -z $yes ]]; then die "$hread names $have: rerun with --yes to point it at $home; nothing written"
+    fi
+    repoint=1
+  fi
+  hgit() { git --no-optional-locks --literal-pathspecs -C $home "$@" }
+  htop=; [[ -d $home ]] && htop=$(hgit rev-parse --show-toplevel 2>/dev/null)
+  if [[ -n $htop && ${htop:A} != ${home:A} ]]; then die "$home is inside the git repo $htop, not its top; nothing $act"
+  elif [[ -z $htop && -n $refresh ]]; then note "$home isn't a git repo, so the home part didn't run"; exit 0
+  elif [[ -z $htop && -e $home && -n $(ls -A $home 2>/dev/null) ]]; then die "$home isn't a git repo and isn't empty; nothing $act"
+  fi
+  start_prefix='<!-- ops-home-queue start'
+  start_mark="$start_prefix (voice-actions writes the lines down to the end mark: change them in its mac/agent-home/ai-ops/ops-queue-section.md) -->"
+  end_mark='<!-- ops-home-queue end -->'
+  claude_md=$home/CLAUDE.md
+  marks=0
+  if [[ -f $claude_md ]]; then
+    starts=$(grep -c -F -- $start_prefix $claude_md) ends=$(grep -c -x -F -- $end_mark $claude_md)
+    if (( starts == 1 && ends == 1 )) && (( $(grep -n -F -- $start_prefix $claude_md | cut -d: -f1) < $(grep -n -x -F -- $end_mark $claude_md | cut -d: -f1) )); then marks=1
+    elif (( starts || ends )); then die "$claude_md's queue section marks are broken (one start line, then one end line, $end_mark); fix them by hand; nothing $act"
+    fi
+  fi
+  if [[ -n $refresh ]] && (( ! marks )); then
+    note "$home's CLAUDE.md holds no queue section block, so the install didn't touch the home; to set it up: $repo/mac/bin/va-agent-home home --agent $hagent --home $home"
+    exit 0
+  fi
+  # A home's first run (no block yet) names the home with --home, so a run that only follows the home
+  # file never sets up a home nobody chose, such as an older home before its move (the
+  # tier 4 review, lesser 7). --check still reports what it would write.
+  if [[ -z $check && -z $given ]] && (( ! marks )); then
+    die "$home isn't set up as a home yet (its CLAUDE.md holds no queue section block): to set it up, confirm it with --home $home; nothing written"
+  fi
+  # new_claude_md: the home's CLAUDE.md with the block, on stdout.
+  new_claude_md() {
+    local seed=$repo/$cat/ops-queue-section.md
+    if [[ ! -f $claude_md ]]; then
+      print -r -- "# Home repo"
+      print -r -- ""
+      print -r -- "This Mac's home repo: the folder the coordinators' home file names, where they keep the one work queue for every repo here."
+      print -r -- ""
+      print -r -- "## Structure"
+      print -r -- ""
+      print -r -- $start_mark; cat $seed; print -r -- $end_mark
+    elif (( marks )); then
+      awk -v sp=$start_prefix -v em=$end_mark -v seed=$seed -v sm=$start_mark '
+        !skip && index($0, sp) == 1 { print sm; while ((getline l < seed) > 0) print l; print em; skip = 1; next }
+        skip && $0 == em { skip = 0; next }
+        !skip { print }' $claude_md
+    elif (( $(grep -c '^- `QUEUE\.md`' $claude_md) == 1 )); then
+      awk -v seed=$seed -v sm=$start_mark -v em=$end_mark '
+        /^- `QUEUE\.md`/ { print sm; while ((getline l < seed) > 0) print l; print em; next }
+        { print }' $claude_md
+    else
+      cat $claude_md
+      [[ -n $(tail -c 1 $claude_md) ]] && print ""
+      print ""; print -r -- $start_mark; cat $seed; print -r -- $end_mark
+    fi
+  }
+  # The files: each home path, its source (a catalog path, or - for CLAUDE.md), and whether it is a
+  # seed, written only when missing.
+  hpaths=(QUEUE.md projects.json) hsrcs=($cat/QUEUE.md $cat/projects.json) hseed=(1 1)
+  if [[ $hagent == copilot ]]; then
+    for f in ${(0)"$(sgit ls-files -z -- $cat/github)"}; do
+      hpaths+=(.${f#$cat/}) hsrcs+=($f) hseed+=('')
+    done
+  fi
+  hpaths+=(CLAUDE.md) hsrcs+=(-) hseed+=('')
+  render_home() { if [[ $1 == - ]]; then new_claude_md; else cat $repo/$1; fi }
+  writes=() wsrcs=() lines=()
+  for (( i = 1; i <= $#hpaths; i++ )); do
+    p=$hpaths[i]
+    [[ $hsrcs[i] == - || -f $repo/$hsrcs[i] ]] || die "$hsrcs[i] is tracked but missing from $repo; nothing $act"
+    if [[ ! -e $home/$p ]]; then lines+=("missing: $p")
+    elif [[ -n $hseed[i] ]]; then continue
+    elif ! render_home $hsrcs[i] | cmp -s - $home/$p; then
+      if [[ $p == CLAUDE.md ]]; then lines+=("stale: CLAUDE.md's queue section"); else lines+=("stale: $p"); fi
+    else continue
+    fi
+    writes+=($p) wsrcs+=($hsrcs[i])
+  done
+  # The owned paths (not the seeds) with uncommitted changes in the home: a run whose commit failed
+  # (a coordinator holding index.lock) leaves its writes there matching the catalog, so a byte
+  # comparison alone would call them current (the tier 4 review, lesser 5). --check lists them, and
+  # a run refuses on them below. CLAUDE.md is Curtis's file but for its block: only the block counts,
+  # HEAD's against the working copy's, so his own uncommitted edits outside the marks never block a
+  # refresh (the re-review, A); a run refuses on the whole file only when it would write it.
+  owned=() uncommitted=() block_uncommitted=
+  for (( i = 1; i <= $#hpaths; i++ )); do
+    [[ -z $hseed[i] && $hpaths[i] != CLAUDE.md && -e $home/$hpaths[i] ]] && owned+=($hpaths[i])
+  done
+  if [[ -n $htop ]] && (( $#owned )); then
+    uncommitted=(${(f)"$(hgit status --porcelain -- $owned | cut -c4-)"})
+  fi
+  # the_block: the lines from the start mark to the end mark of a CLAUDE.md on stdin.
+  the_block() { awk -v sp=$start_prefix -v em=$end_mark 'index($0, sp) == 1 { f = 1 } f { print } f && $0 == em { exit }' }
+  if [[ -n $htop && -f $claude_md ]] && (( marks && ! ${writes[(Ie)CLAUDE.md]} )) &&
+      [[ "$(hgit show HEAD:CLAUDE.md 2>/dev/null | the_block)" != "$(the_block < $claude_md)" ]]; then
+    block_uncommitted=1 uncommitted+=("CLAUDE.md's queue section")
+  fi
+  if [[ -n $check ]]; then
+    for p in $uncommitted; do lines+=("uncommitted: $p"); done
+    [[ -z $htop ]] && lines=("missing: the home $home, a git repo" $lines)
+    [[ -f $hread ]] || lines+=("missing: the home file $hfile")
+    if (( $#lines )); then print -rl -- $lines; exit 1; fi
+    print -r -- "$home is current with voice-actions' home part ($hagent)"
+    exit 0
+  fi
+  if [[ -n $repoint && -n $(git --no-optional-locks -C $target status --porcelain -- ${hfile#$target/} 2>/dev/null) ]]; then
+    die "$hfile has uncommitted changes; commit or discard them there first; nothing written"
+  fi
+  if [[ -n $htop ]] && (( $#writes + $#owned )); then
+    dirty=$(hgit status --porcelain -- ${(u)writes} ${(u)owned}) || die "git status failed in $home"
+    if [[ -n $dirty ]]; then
+      print -u2 -r -- "va-agent-home: uncommitted changes in $home on paths the home part owns or would write:"
+      print -u2 -r -- $dirty
+      die "commit or discard them there first; nothing written"
+    fi
+  fi
+  [[ -n $block_uncommitted ]] &&
+    die "$claude_md's queue section has uncommitted changes in $home (an earlier run's write, left by a failed commit?): commit or discard them there first; nothing written"
+  rev=$(sgit rev-parse --short HEAD) || die "no commit in $repo"
+  [[ -n $(sgit status --porcelain -- $cat) ]] && rev+=-dirty
+  if [[ -z $htop ]]; then
+    mkdir -p $home && git -C $home init -q -b main || die "git init failed in $home"
+    print -r -- "Made the home $home, a new git repo"
+  fi
+  if (( $#writes )); then
+    for (( i = 1; i <= $#writes; i++ )); do
+      p=$writes[i]
+      mkdir -p ${home}/${p:h} && render_home $wsrcs[i] > $home/$p.va-new && mv -f $home/$p.va-new $home/$p ||
+        die "write failed: $home/$p (the home now has uncommitted changes)"
+    done
+    # A coordinator committing QUEUE.md holds the home's index.lock for a moment: wait for it, as the
+    # coordinators' own commits retry on it, up to 5 s.
+    hgit_retry() {
+      local n
+      for n in {1..10}; do
+        hgit "$@" && return 0
+        [[ -e $home/.git/index.lock ]] || return 1
+        sleep 0.5
+      done
+      return 1
+    }
+    hgit_retry add -- $writes || die "git add failed in $home (its writes are left uncommitted there; commit or discard them, then rerun)"
+    hgit_retry commit -q -m "Install voice-actions home ($hagent) at $rev" \
+      -m "Written from mac/agent-home/ai-ops/ by voice-actions' mac/bin/va-agent-home home." -- $writes ||
+      die "git commit failed in $home (its writes are left uncommitted there; commit or discard them, then rerun)"
+    print -r -- "Installed into $home: $(hgit rev-parse --short HEAD), $#writes paths written, from voice-actions $rev"
+  else
+    print -r -- "$home already matches voice-actions' home part ($hagent) at $rev; no commit"
+  fi
+  # Written where there is none, or to repoint; never where only the old fd- file is read (hread).
+  if [[ ( ! -f $hfile && $hread == $hfile ) || -n $repoint ]]; then
+    mkdir -p ${hfile:h} && print -r -- "{\"home\": \"$home\"}" > $hfile || die "the home file failed: $hfile"
+    print -r -- "Wrote $hfile, naming $home"
+    if [[ $hagent == copilot ]] && [[ ${$(tgit rev-parse --show-toplevel 2>/dev/null):A} == ${target:A} ]]; then
+      tgit add -- ${hfile#$target/} && tgit commit -q -m "Point this Mac's home at $home" -- ${hfile#$target/} ||
+        die "git commit of $hfile failed in $target"
+    fi
+  fi
+  exit 0
+fi
+
+top=$(tgit rev-parse --show-toplevel 2>/dev/null)
+
+if [[ $agent == claude ]]; then
+  act=staged; [[ -n $check ]] && act=checked
+  [[ -n $top && ${top:A} == ${target:A} ]] || die "$target is not the top of a git repo; nothing $act"
+  # The master check: the target holds the claude-config commit the tree's newest trailer names.
+  # newest: that trailer's commit in this checkout; copied: the claude-config commit it names.
+  newest= copied=
+  for line in ${(f)"$(sgit log --format='%H%x09%(trailers:key=Claude-config,valueonly,separator=%x20)' -- $src)"}; do
+    for w in ${=line#*$'\t'}; do
+      [[ $w == [0-9a-f](#c40) ]] && { newest=${line%%$'\t'*} copied=$w; break }
+    done
+    [[ -n $newest ]] && break
+  done
+  [[ -n $copied ]] || die "no Claude-config: trailer in $repo's log of $src; nothing $act"
+  tgit cat-file -e "$copied^{commit}" 2>/dev/null ||
+    die "$target doesn't hold claude-config ${copied[1,12]}, which the tree's newest Claude-config: trailer names, so it isn't the master copy; nothing $act"
+  # Its HEAD must descend from that commit: a HEAD checked out behind it would export an older tree.
+  tgit merge-base --is-ancestor "$copied" HEAD 2>/dev/null ||
+    die "$target's HEAD doesn't descend from claude-config ${copied[1,12]}, which the tree's newest Claude-config: trailer names (is an older commit checked out there?); nothing $act"
+  thead=$(tgit rev-parse --verify -q HEAD) || die "no HEAD in $target; nothing $act"
+
+  # The tree's files (paths below $src) and its units.
+  tree=(${(0)"$(sgit ls-files -z -- $src)"})
+  tree=(${tree#$src/})
+  units=()
+  for f in $tree; do
+    if [[ $f == skills/*/* ]]; then units+=(skills/${${f#skills/}%%/*}/); else units+=($f); fi
+  done
+  for p in $named; do
+    # Decision 1's private paths, and claude-config's own repo files, are never units.
+    [[ $p == (settings.json|home.json|commands|commands/*|README.md|.gitignore) ]] &&
+      die "$p: private or claude-config's own by rule (specs/shared-claude-catalog.md, decision 1), never exported; nothing $act"
+    kind=$(tgit cat-file -t "HEAD:$p" 2>/dev/null) || die "$p: not in $target's HEAD; nothing $act"
+    if [[ $kind == tree ]]; then
+      [[ $p == skills/[^/]## ]] || die "$p: name a skill folder (skills/<name>) or one file; nothing $act"
+      units+=($p/)
+    elif [[ $kind == blob ]]; then
+      [[ $p == skills/* ]] && die "$p: name the skill's folder, ${(j:/:)${(s:/:)p}[1,2]}; nothing $act"
+      units+=($p)
+    else die "$p: not a file or a folder in $target's HEAD; nothing $act"
+    fi
+  done
+  units=(${(u)units})
+
+  # The target's HEAD under the units: mode and blob by path.
+  typeset -A tmode tblob
+  for u in $units; do
+    entries=(${(0)"$(tgit ls-tree -r -z HEAD -- $u)"})
+    (( $#entries )) || die "$u: in the tree but not in $target's HEAD; remove it from $src by hand in its own commit if that is meant; nothing $act"
+    for e in $entries; do
+      meta=${e%%$'\t'*} p=${e#*$'\t'}
+      m=${meta%% *} b=${meta##* }
+      [[ $m == 100(644|755) ]] || die "$p: mode $m in $target's HEAD, not a plain or executable file; nothing $act"
+      tmode[$p]=$m tblob[$p]=$b
+    done
+  done
+
+  # The ahead rule: the tree paths each commit since $newest without a trailer changed.
+  typeset -A ahead
+  for c in ${(f)"$(sgit log --format=%H $newest..HEAD -- $src)"}; do
+    [[ -n $(sgit log -1 --format='%(trailers:key=Claude-config,valueonly)' $c) ]] && continue
+    for p in ${(f)"$(sgit diff-tree --no-commit-id --no-renames -r --name-only $c -- $src)"}; do
+      ahead[${p#$src/}]+=" $c"
+    done
+  done
+
+  # Each path that differs, by kind: behind, missing (only in the target), extra (only in the tree).
+  differs=() kinds=()
+  typeset -A seen
+  for p in ${(k)tblob} $tree; do
+    (( ${+seen[$p]} )) && continue
+    seen[$p]=1
+    f=$repo/$src/$p
+    if (( ! ${+tblob[$p]} )); then
+      [[ -f $f ]] && { differs+=($p) kinds+=(extra) }
+    elif [[ ! -f $f ]]; then differs+=($p) kinds+=(missing)
+    else
+      fm=100644; [[ -x $f ]] && fm=100755
+      if [[ $fm != $tmode[$p] ]] || ! tgit cat-file blob $tblob[$p] | cmp -s - $f; then
+        differs+=($p) kinds+=(behind)
+      fi
+    fi
+  done
+
+  if [[ -n $check ]]; then
+    lines=()
+    for (( i = 1; i <= $#differs; i++ )); do
+      p=$differs[i]
+      if (( ${+ahead[$p]} )); then lines+=("edited in the tree: $p"); else lines+=("$kinds[i]: $p"); fi
+    done
+    if (( $#lines )); then print -rl -- ${(o)lines}; exit 1; fi
+    print -r -- "$src is current with $target's HEAD ${thead[1,12]}"
+    exit 0
+  fi
+
+  dirty=$(sgit status --porcelain --untracked-files=all -- $src) || die "git status failed in $repo"
+  if [[ -n $dirty ]]; then
+    print -u2 -r -- "va-agent-home: uncommitted changes in $repo under $src:"
+    print -u2 -r -- $dirty
+    die "commit or discard them first; nothing staged"
+  fi
+
+  # Edits made in the tree, other than those taken.
+  edited=()
+  for p in $differs; do
+    (( ${+ahead[$p]} )) || continue
+    t=
+    for k in $takes; do [[ $p == "$k" || $p == "$k"/* ]] && { t=1; break }; done
+    [[ -n $t ]] || edited+=($p)
+  done
+  for k in $takes; do
+    t=
+    for p in $differs; do (( ${+ahead[$p]} )) && [[ $p == "$k" || $p == "$k"/* ]] && { t=1; break }; done
+    [[ -n $t ]] || print -u2 -r -- "va-agent-home: note: --take $k: no edit made in the tree there; nothing to take"
+  done
+  if (( $#edited )); then
+    print -u2 -r -- "va-agent-home: the tree is ahead of $target's HEAD: edits made in $src since ${newest[1,12]}, the newest commit with a Claude-config: trailer:"
+    for p in ${(o)edited}; do
+      print -u2 -r -- "  $p"
+      for c in ${=ahead[$p]}; do print -u2 -r -- "    $(sgit log -1 --format='%h %s' $c)"; done
+    done
+    die "bring each edit into claude-config first, or, where claude-config's copy should win, rerun with --take <path> for it after reading both copies; nothing staged"
+  fi
+
+  # The files to write (in the target, changed or new in the tree) and to remove (gone from the target).
+  writes=() removes=()
+  for (( i = 1; i <= $#differs; i++ )); do
+    if [[ $kinds[i] == extra ]]; then removes+=($differs[i]); else writes+=($differs[i]); fi
+  done
+  # The Claude-side name check (Expected outcome), on each file to be written: path and line only.
+  # Four fd- strings pass: the kept older file names, which the knowledge skills name
+  # (specs/knowledge-management.md, H1). Each becomes the letter k before the check, so the line
+  # numbers hold and an fd- glued to one (fd-fd-docs.instructions.md) still refuses. LC_ALL=C: under
+  # a UTF-8 locale, sed stops at the first byte that isn't valid UTF-8, grep skips such a line and cut
+  # aborts on it, each losing the hits after it; [a-z] is the same letters in both.
+  hits=()
+  for p in $writes; do
+    for n in ${(f)"$(export LC_ALL=C; tgit cat-file blob $tblob[$p] | /usr/bin/sed -e 's/\.fd-docs\.yaml/k/g' -e 's/\.fd-kb\.yaml/k/g' -e 's/\.fd-docs-/k/g' -e 's/fd-docs\.instructions\.md/k/g' | /usr/bin/grep -nE 'fd-[a-z]|\.copilot/(agents|skills|instructions|hooks)' | cut -d: -f1)"}; do
+      hits+=("$p:$n")
+    done
+  done
+  if (( $#hits )); then
+    print -u2 -r -- "va-agent-home: the target's copies name Copilot assets (fd-[a-z] or a .copilot/ asset folder), at:"
+    print -u2 -rl -- "  "${^hits}
+    die "make them generic in claude-config first; nothing staged"
+  fi
+  # A new tree path this repo ignores would be left out of the stage.
+  new=()
+  for p in $writes; do [[ -n ${tree[(r)$p]} ]] || new+=($src/$p); done
+  if (( $#new )); then
+    ignored=$(git --no-optional-locks -C $repo check-ignore -- $new)
+    (( $? > 1 )) && die "git check-ignore failed in $repo; nothing staged"
+    [[ -n $ignored ]] && die "paths to add that $repo's git ignores: ${(f)ignored}; nothing staged"
+  fi
+  if (( ! $#writes && ! $#removes )); then
+    print -r -- "$src is current with $target's HEAD ${thead[1,12]}; nothing staged"
+    st=$(tgit status --porcelain --untracked-files=all -- $units)
+    [[ -n $st ]] && print -u2 -r -- "va-agent-home: note: uncommitted changes in $target on the units' paths, not exported:"$'\n'"${st}"
+    exit 0
+  fi
+
+  for p in $removes; do
+    rm -f -- $repo/$src/$p || die "remove failed: $src/$p (the tree now has uncommitted changes)"
+    d=${p:h}
+    while [[ $d != . ]] && rmdir $repo/$src/$d 2>/dev/null; do d=${d:h}; done
+  done
+  for p in $writes; do
+    f=$repo/$src/$p
+    mkdir -p ${f:h} && tgit cat-file blob $tblob[$p] > $f || die "copy failed: $src/$p (the tree now has uncommitted changes)"
+    if [[ $tmode[$p] == 100755 ]]; then chmod 755 $f; else chmod 644 $f; fi
+  done
+  if (( $#writes )); then
+    git -C $repo add -- $src/${^writes} || die "git add failed in $repo (the tree now has uncommitted changes)"
+  fi
+  if (( $#removes )); then
+    git -C $repo rm -q --cached -- $src/${^removes} || die "git rm failed in $repo (the tree now has uncommitted changes)"
+  fi
+
+  st=$(tgit status --porcelain --untracked-files=all -- $units)
+  [[ -n $st ]] && print -u2 -r -- "va-agent-home: note: uncommitted changes in $target on the units' paths, not exported:"$'\n'"${st}"
+  print -r -- "Staged in $repo from $target's HEAD ${thead[1,12]}; nothing committed:"
+  git --no-optional-locks -C $repo diff --cached --no-renames --stat -- $src
+  print -r -- ""
+  print -r -- "Read the staged diff and this message in full for keys, tokens, connection strings and private"
+  print -r -- "names. On a find: git restore --staged --worktree -- $src, and stop. Otherwise commit with:"
+  print -r -- "----"
+  print -r -- "Mac: the Claude tree exported from claude-config ${thead[1,12]}"
+  print -r -- ""
+  print -r -- "Copied from claude-config's HEAD by mac/bin/va-agent-home claude: $#writes written, $#removes removed."
+  print -r -- ""
+  print -r -- "Claude-config: $thead"
+  print -r -- "----"
+  exit 0
+fi
+
+# render <tree path>: the Copilot file as it is installed, on stdout: with --model, an agent's
+# frontmatter model: line rewritten.
+render() {
+  if [[ -n $model && $1 == agents/*.md ]]; then
+    awk -v m="$model" '$0 == "---" && n < 2 { n++; print; next } n == 1 && /^model:/ { print "model: " m; next } { print }' $repo/$src/$1
+  else
+    cat $repo/$src/$1
+  fi
+}
+
+# The Copilot install.
+subject="Install voice-actions agent home ($agent) at "
+act=installed; [[ -n $check ]] && act=checked
+[[ -n $top && ${top:A} == ${target:A} ]] || die "$target is not the top of a git repo; nothing $act"
+# A recorded choice of agents without copilot refuses (decision 26; chosen_or_die, above).
+chosen_or_die copilot $act
+# The ops-voice link points at the clone this runs from (decision 14), so never the transfer copy in
+# ~/Downloads/, which each transfer replaces (mac/ONBOARDING.md, step 0).
+[[ -z $check && ${repo:A}/ == ${HOME:A}/Downloads/* ]] &&
+  die "$repo is under ~/Downloads/, the transfer copy each transfer replaces: run this from the working clone; nothing installed"
+
+# link_voice: the ops-voice skill (mac/ops-voice/, decisions 12 and 14) linked as the target's
+# skills/ops-voice, a symlink to this main checkout's folder, which the tree's .gitignore keeps out of
+# the target's git. Run from a worktree it links nothing and says so (the link must name the main
+# checkout, and a worker's scratch installs still run); a folder that isn't a link, or a target whose
+# git doesn't ignore the path, is left as it is with a note. A link elsewhere, or a broken one, is
+# replaced. bin/va-check reports the link's state.
+link_voice() {
+  local link=$target/skills/ops-voice want=${repo:A}/mac/ops-voice common
+  common=$(sgit rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+  if [[ ! -r $want/SKILL.md ]]; then
+    print -u2 -r -- "va-agent-home: note: no $want/SKILL.md, so skills/ops-voice isn't linked"
+  elif [[ ${common:h:A} != ${repo:A} ]]; then
+    print -u2 -r -- "va-agent-home: note: skills/ops-voice not linked: $repo is a worktree; run va-agent-home copilot from the main checkout, ${common:h}, to link it"
+  elif [[ -L $link && $(readlink $link) == $want ]]; then
+    :
+  elif [[ -e $link && ! -L $link ]]; then
+    print -u2 -r -- "va-agent-home: note: $link is not a link, so it is left as it is; move it away and rerun to link $want"
+  elif ! git --no-optional-locks -C $target check-ignore -q -- skills/ops-voice; then   # check-ignore takes no --literal-pathspecs
+    print -u2 -r -- "va-agent-home: note: $target's git doesn't ignore skills/ops-voice, so it isn't linked (the tree's .gitignore does)"
+  else
+    mkdir -p $target/skills && ln -sfn $want $link || die "the link failed: $link"
+    print -r -- "Linked $link to $want"
+  fi
+}
+# refresh_home: the home part after every install, on a home already set up only (its own --refresh,
+# above). Its failure is said and leaves the install, which is done, as it is. Two guards keep a
+# scratch install from committing into a real home: the home part itself skips a worktree, and the
+# refresh runs only for this Mac's own Copilot home ($COPILOT_HOME, else ~/.copilot, which va-update
+# passes as its --target). A scratch target holding a copy of ~/.copilot has its home file, naming
+# the real ai-ops, so from the main checkout it would refresh that home too (the re-review, C). An
+# explicit va-agent-home home run, which names its target, is unchanged.
+refresh_home() {
+  if [[ ${target:A} != ${${COPILOT_HOME:-$HOME/.copilot}:A} ]]; then
+    print -u2 -r -- "va-agent-home: note: the home part didn't run: $target isn't this Mac's Copilot home (${COPILOT_HOME:-~/.copilot}); a scratch install is meant to leave its home alone (use --target, never a COPILOT_HOME naming the copy, which is trusted as this Mac's own); to install into the home its file names, which commits there, run va-agent-home home --agent copilot --target $target"
+    return
+  fi
+  $self home --agent copilot --target $target --refresh ||
+    print -u2 -r -- "va-agent-home: note: the home part failed (above); the install itself is done"
+}
+
+files=(${(0)"$(sgit ls-files -z -- $src)"})
+(( $#files )) || die "no files tracked under $repo/$src"
+files=(${files#$src/})
+for f in $files; do
+  [[ -f $repo/$src/$f ]] || die "$src/$f is tracked but missing from $repo; nothing $act"
+done
+rev=$(sgit rev-parse --short HEAD) || die "no commit in $repo"
+[[ -n $(sgit status --porcelain -- $src) ]] && rev+=-dirty
+
+# leftover_lines: a "delete by hand" line for each leftover still in the target (decision 11), the old
+# home file only once its copy is at the new path. They never fail --check.
+leftover_lines() {
+  local l
+  for l in $leftovers; do
+    [[ -e $target/$l ]] || continue
+    [[ $l == $copied[1] && ! -e $target/$kept[1] ]] && continue
+    print -r -- "delete by hand: $l"
+  done
+}
+
+note_leftovers() {
+  local l=(${(f)"$(leftover_lines)"})
+  (( $#l )) && print -u2 -r -- "va-agent-home: note: $#l files from the tree's old fd- names are still in $target, to delete by hand once the new ones work, committed there; va-agent-home copilot --check lists them (specs/one-instruction-set.md, decision 11)"
+  return 0
+}
+
+if [[ -n $check ]]; then
+  bad=0
+  for f in ${files:|kept}; do
+    if [[ ! -f $target/$f ]]; then print -r -- "missing: $f"; (( bad += 1 ))
+    elif ! render $f | cmp -s - $target/$f; then print -r -- "stale: $f"; (( bad += 1 ))
+    fi
+  done
+  for r in $retired; do
+    [[ -e $target/$r ]] && { print -r -- "retired, still there: $r"; (( bad += 1 )) }
+  done
+  leftover_lines
+  if (( bad )); then exit 1; fi
+  print -r -- "$target matches voice-actions $rev${model:+ with model $model}"
+  exit 0
+fi
+
+# copies and moves: "<old> <new>" pairs, the target's own kept file at an old path. One at its path
+# before AO-52 is copied, unchanged, and left there (decision 11); only where there is none, one at
+# its path before decision 1b is moved, that old path being retired, so the status check below covers
+# it. A kept path is never written from the tree, which holds none since specs/agent-names-and-home.md
+# step 6 (and the old fd- one is an fd- asset, decision 11).
+files=(${files:|kept})
+moves=() copies=() moved_to=()
+for (( i = 1; i <= $#kept; i++ )); do
+  if [[ -e $target/$kept[i] ]]; then :
+  elif [[ -n ${copied[i]-} && -f $target/$copied[i] ]]; then copies+=($copied[i] $kept[i]); moved_to+=($kept[i])
+  elif [[ -n ${moved[i]-} && -f $target/$moved[i] ]]; then moves+=($moved[i] $kept[i]); moved_to+=($kept[i])
+  fi
+done
+
+dirty=$(tgit status --porcelain -- $files $retired) || die "git status failed in $target"
+if [[ -n $dirty ]]; then
+  print -u2 -r -- "va-agent-home: uncommitted changes in $target on paths it would write or remove:"
+  print -u2 -r -- $dirty
+  die "commit or discard them there first; nothing installed"
+fi
+
+for f in $files; do
+  mkdir -p $target/${f:h} && render $f > $target/$f || die "copy failed: $f (the target now has uncommitted changes)"
+  # A redirect makes a new file 0644, so a script in the tree keeps its executable bit by hand.
+  [[ -x $repo/$src/$f ]] && chmod +x $target/$f
+done
+for old new in $copies; do
+  mkdir -p $target/${new:h} && cp -p $target/$old $target/$new || die "copy failed: $old to $new (the target now has uncommitted changes)"
+done
+for old new in $moves; do
+  mkdir -p $target/${new:h} && mv $target/$old $target/$new || die "move failed: $old to $new (the target now has uncommitted changes)"
+done
+for r in $retired; do
+  rm -rf $target/$r
+done
+# The folders those removals left empty go too, up to the first that still holds something.
+for r in $retired; do
+  d=${r:h}
+  while [[ $d != . ]] && rmdir $target/$d 2>/dev/null; do d=${d:h}; done
+done
+
+tgit add -- $files $moved_to || die "git add failed in $target"
+tgit rm -r -q --cached --ignore-unmatch -- $retired || die "git rm failed in $target"
+# --no-renames: a retired file identical to a tree file (fd-work's personal-home.json) would otherwise
+# show as a rename, listing only the new path, and the commit would leave its deletion staged.
+changed=(${(0)"$(tgit diff --cached --no-renames --name-only -z -- $files $moved_to $retired)"})
+if (( ! $#changed )); then
+  print -r -- "$target already matches voice-actions $rev${model:+ with model $model}; no commit"
+  note_leftovers
+  link_voice
+  refresh_home
+  exit 0
+fi
+tgit diff --cached --no-renames --name-status -- $files $moved_to $retired
+tgit commit -q -m "$subject$rev${model:+ with model $model}" \
+  -m "Copied from $src/ by mac/bin/va-agent-home, with the retired paths removed." \
+  -- $changed || die "git commit failed in $target"
+print -r -- "Installed into $target: $(tgit rev-parse --short HEAD), $#changed paths changed, from voice-actions $rev"
+note_leftovers
+link_voice
+refresh_home

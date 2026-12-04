@@ -1,0 +1,38 @@
+#!/bin/zsh
+# Start the listener detached from this terminal, unless one is running. It keeps running after the tab closes,
+# and va-keep starts it again after a crash. Prints "running" or "started"; exits 1 if it isn't built.
+source ${0:A:h}/../config.sh
+# The Kokoro server too, when either engine is kokoro: in the background, since it takes about 4 s to
+# load and warm, and it does nothing if one is running.
+if [[ $VA_VOICE_SUMMARY == kokoro || $VA_VOICE_SHORT == kokoro ]]; then
+  $VA_MAC/bin/va-tts-server start >/dev/null 2>&1 < /dev/null &!
+fi
+# The visual summary's window server (specs/archive/mac-visual-summary.md), with either agent
+# (specs/archive/mac-tab-sidebar.md, step 6), the same way: it does nothing if one runs, so after a switch of
+# VA_AGENT it needs a va-visual-server stop and start. Before the running listener's exit, since
+# every session start runs this.
+$VA_MAC/bin/va-visual-server start >/dev/null 2>&1 < /dev/null &!
+# The Copilot stall watchdog (bin/va-watchdog, specs/archive/copilot-stall-watchdog.md), Copilot only, at every
+# start and ahead of every exit below, so a stopped or unbuilt listener doesn't keep it off and a
+# crashed one comes back at the next tab: its lock, run/watchdog.lock, makes a second one exit at once.
+# config.sh exports nothing, so its settings go in its environment.
+if [[ $VA_AGENT == copilot ]]; then
+  VA_RUN=$VA_RUN VA_WATCHDOG_STALL_S=$VA_WATCHDOG_STALL_S VA_WATCHDOG_POLL_S=$VA_WATCHDOG_POLL_S \
+    VA_WATCHDOG_RECOVER_S=$VA_WATCHDOG_RECOVER_S VA_WATCHDOG_FROZEN_S=$VA_WATCHDOG_FROZEN_S \
+    perl -MPOSIX -e 'setsid(); exec @ARGV' /usr/bin/python3 -I $VA_MAC/bin/va-watchdog \
+    >> $VA_RUN/watchdog.out 2>&1 < /dev/null &!
+fi
+# The loop counts too: between a crash and its restart, no va-listen is running. Only the listener
+# itself, with no arguments: every Stop hook runs `va-listen --suggestion` for a moment.
+if pgrep -f "$VA_MAC/build/release/va-listen\$|$VA_MAC/bin/va-keep" >/dev/null; then print running; exit 0; fi
+# The listener's start, a switch's restart among them, also stops a Kokoro server this mode doesn't need
+# (specs/archive/mac-agent-switch.md, decision 8), so a switch to Claude mode on ElevenLabs stops it; va-speak
+# starts it again for ElevenLabs' fallback. Not above: a session start with the listener up stops nothing.
+# Nor while the ElevenLabs trouble window is open (AO-33), whose items Kokoro speaks.
+if [[ $VA_VOICE_SUMMARY != kokoro && $VA_VOICE_SHORT != kokoro ]] && ! va_eleven_trouble; then
+  $VA_MAC/bin/va-tts-server stop >/dev/null 2>&1 < /dev/null
+fi
+[[ -x $VA_MAC/build/release/va-listen ]] || { print -u2 "va-start: not built; run mac/bin/build"; exit 1 }
+# A new session (setsid), so closing the tab that started it doesn't take it down.
+perl -MPOSIX -e 'setsid(); exec @ARGV' $VA_MAC/bin/va-keep >> $VA_RUN/listener.out 2>&1 < /dev/null &!
+print started

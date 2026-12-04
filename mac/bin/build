@@ -1,0 +1,4 @@
+#!/bin/zsh
+# Build the listener to mac/build/release/va-listen, and va-output (va-speak's lead) beside it.
+source ${0:A:h}/../config.sh
+swift build -c release --package-path $VA_MAC/listener --scratch-path $VA_MAC/build

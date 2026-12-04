@@ -1,0 +1,55 @@
+# The ElevenLabs reply voices both products use (specs/voice-catalog.md): the one place they are listed.
+#
+# Who reads it: the Android app and the Mac chat compile it in (a Gradle task copies this text into a
+# generated VoiceCatalogText.kt, parsed by android/app/src/main/java/io/github/curtis2point1/voiceactions/
+# api/VoiceCatalog.kt into ElevenLabsApi's lists); the Mac's speech reads it in mac/config.sh at every
+# source. The packaged copies (an APK asset, a Mac chat resource) are unused.
+#
+# Format: one voice per line, fields separated by spaces, # starts a comment line.
+#   kind  name  ElevenLabs id  [in its place: replaced lines only]
+# A name is one word of letters (the Mac uses names as zsh keys and array words), and an id is letters
+# and digits (the Mac skips any other). Names (any case) and ids are unique. A replaced line's target
+# matches its voice's name exactly, case included (the Mac looks names up case-sensitively). The parser fails tools/va.sh check on any other line, and it is not run by
+# tools/va.sh bundle: run tools/va.sh check before bundling.
+#
+# Kinds:
+#   offered   the voices the pickers offer, in Select's order; the first is the default. On the Mac
+#             they are also Claude mode's default favorites.
+#   kept      loads and plays when named on purpose (a message persona, the Mac), never offered.
+#   replaced  an old voice and the offered or kept voice in its place. A stored old name or id reads
+#             as the new voice wherever it is used and is never rewritten where it is stored: a
+#             category's voice is a synced record, and one device rewriting it with the edit time kept
+#             would hash differently from a device on an older build that keeps the old name, so the
+#             two would push their copies back and forth. The target must be an offered or kept voice
+#             (no chains).
+#   retired   an old voice read as the default and rewritten to it where stored (Categories.voicesNow).
+# Replaced and retired lines stay for good, since stored data may name them.
+#
+# To swap a voice: change its offered line's name and id; add a replaced line for the old voice with
+# the new one in its place; repoint any replaced line that named the old voice; never use retired for a
+# swap (it rewrites stored voices to the default). Add the mac/SETTINGS.md bullet (a local line naming
+# the old voice now speaks the new one; mac/CLAUDE.md, "Changes that ship to another Mac"). Then run
+# tools/va.sh check (before any va.sh bundle), install on the phone, and for the Mac chat close the desk
+# chat's tab before rebuilding it (mac/CLAUDE.md's rebuild rule), with the iPad chat's server stopped
+# and started around the rebuild. The Mac's speech takes the change at its next speech.
+#
+# History: Curtis's catalog of 2026-11-21 (specs/chat-tune-ups.md D3), the same on the phone and at the
+# desk; Lauren was the default until then, and Lauren, Flint, Paul, Scotty and Trevor left it then
+# (Lauren, Flint, Paul and Scotty were offered from 09:48 until 10:57 that day). Matilda and Jessica
+# took Imogen's and Katie's places on 2026-11-22 (Curtis).
+
+# kind     name      ElevenLabs id          in its place
+offered    Siren     eXpIbVcVbLo8ZJQDlDnl
+offered    Hana      ZanLYTrbe2MUsXisnpwn
+offered    Matilda   XrExE9yKIg1WjnnlVkGX
+offered    Jessica   cgSgspJ2msm6clMCkdW9
+offered    Jonathan  c6SfcYrb2t09NHXiT80T
+offered    Peter     oKDz3nEzNfwKIVvUwPs0
+kept       Stuart    9dgbMH4d0DUuTaf3CblV
+replaced   Imogen    jv41DhCf464zw0TI7I1w   Matilda
+replaced   Katie     IJxm2BPzAbIAYPy6kY6Q   Jessica
+retired    Lauren    DODLEQrClDo8wCz460ld
+retired    Flint     qAZH0aMXY8tw1QufPN0D
+retired    Paul      oUbjcKlrUrhnYf9kwdmI
+retired    Scotty    hIreuBly94QFepU63yel
+retired    Trevor    wtwH9W069irH5kpBmdwx

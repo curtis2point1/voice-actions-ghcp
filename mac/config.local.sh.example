@@ -1,0 +1,81 @@
+# This machine's own settings for the Mac voice. Copy to mac/config.local.sh (not in git) and edit.
+# config.sh sources it after its own defaults and before it resolves the engines, so every line
+# here overrides config.sh. This example is for a Mac running GitHub Copilot CLI in the Supacode tabs.
+
+# The agent in the Supacode tabs: the hooks (install bin/va-hooks copilot's output as
+# ~/.copilot/hooks/voice.json), va-new ($VA_COORDINATOR --no-ask-user) and the listener follow it.
+VA_AGENT=copilot
+# The agents this Mac installs (config.sh, VA_INSTALL_AGENTS): Copilot alone on a target Mac.
+# bin/va-agent-home copilot installs only an agent named here, and bin/va-check checks only these.
+VA_INSTALL_AGENTS=(copilot)
+# The settings that follow the agent, set by hand. A Mac that switches agents keeps them all here,
+# so a switch changes only the VA_AGENT= line above (README, "Switching this Mac"). They are indented:
+# va-engine, va-persona and va-favorite rewrite only unindented lines, so they never touch these.
+if [[ $VA_AGENT == copilot ]]; then
+  # The turn summary is `copilot -p`, which costs GitHub AI Credits on each turn; while the visual
+  # summary's server runs, the visual summary is a second `copilot -p` each turn, so two calls a turn.
+  # Their model and reasoning effort: GPT-6.1 Terra at medium, its ID confirmed 2026-11-16. If /model in Copilot
+  # shows a different ID for Terra, stop and ask Curtis. Left empty, the flag is left out and
+  # Copilot uses its default (auto). With claude, config.sh's opus at low.
+  VA_SUMMARY_MODEL=gpt-6.1-terra
+  VA_SUMMARY_EFFORT=medium
+fi
+
+# The model every installed Copilot agent names, set only on a Mac whose Copilot plan lacks the
+# tree's models (mac/agent-home/copilot/ names them): bin/va-agent-home copilot --model
+# <id> rewrites each agent's model: line to it, and bin/va-check expects that rewrite.
+# VA_COPILOT_MODEL=gpt-6.1-terra
+
+# This clone only pulls: fixes are made and pushed from another Mac, and bin/va-update updates this
+# one (specs/archive/mac-updates.md). Leave it out on the Mac where fixes are made: va-update refuses there.
+VA_PULL_ONLY=1
+
+# A's mode: parts (config.sh's default: every A hold a kept part, a tap sends them as one prompt) or
+# hold-to-send (each hold sent at its release). Switch it with bin/va-a-mode, which writes this line;
+# the listener reads it at each A press, so no restart.
+# VA_A_MODE=hold-to-send
+
+# The coordinator launcher Y's new tab types (bin/va-new): an alias or a script a tab's shell finds.
+# config.sh's default is coo, each Mac's own coordinator (on a Copilot Mac, an alias for
+# copilot --agent ops-coordinator); bin/va-check checks it runs this agent.
+# VA_COORDINATOR=coo
+
+# The voice. Six settings follow the agent by their names, each with a form per agent, <NAME>_CLAUDE
+# and <NAME>_COPILOT, so each agent's mode keeps its own voice (specs/archive/mac-agent-switch.md, decision 8):
+# VA_VOICE_DEFAULT (the engine: eleven, kokoro or say), VA_ELEVEN_VOICE, VA_KOKORO_VOICE,
+# VA_VOICE_FAVORITES (Select's double tap), VA_PERSONA (Select's tap) and VA_PERSONA_VOICES (each
+# persona's voice). config.sh's defaults for Copilot already fit a Mac with no ElevenLabs key: kokoro,
+# the Kokoro voice Heart, favorites (Heart Bella say) and standard in Bella, so this Mac needs no line
+# for them. bin/va-engine, va-favorite and va-persona write the agent in use's
+# lines here, at the end. A plain line (VA_VOICE_DEFAULT=kokoro) sets a setting for both agents, below
+# an agent's own line; it suits a Mac that never switches. Names: ElevenLabs voices, the offered and
+# kept names in shared/voices.txt (a replaced or retired name there speaks the voice in its place), and
+# Kokoro voices (Heart, Bella), the list in config.sh, or a voice ID; say (the system voice); kokoro
+# (Kokoro in its voice in use). kokoro needs
+# the Kokoro server (README, "Kokoro"); say needs nothing.
+# VA_VOICE_DEFAULT_COPILOT=kokoro
+# VA_KOKORO_VOICE_COPILOT=Heart
+# VA_VOICE_FAVORITES_COPILOT=(Heart Bella say)
+# The spoken summary's persona: standard (the summary prompt alone, the only one that ships) or a file
+# name in mac/personas/local, this machine's own personas, which git ignores (mac/README.md, "Persona", says how
+# to write one).
+# VA_PERSONA_COPILOT=mypersona
+# A persona of personas/local has no voice in config.sh, so give it one here, a Kokoro name on a Mac
+# with no ElevenLabs key.
+# VA_PERSONA_VOICES_COPILOT[mypersona]=Heart
+
+# Which engine transcribes the takes: whisper (local, config.sh's default), scribe (ElevenLabs Scribe
+# Realtime, streamed while the button is held) or scribe-batch (ElevenLabs Scribe v3 after the release,
+# with sound tags, pause marks and part markers; specs/scribe-stt.md step 6), each Scribe engine with
+# Whisper as the fallback and needing the ElevenLabs key. The listener reads it at its start, so a change
+# takes a restart. Copilot mode keeps whisper, which runs locally. A Mac with ElevenLabs
+# may use scribe-batch in every mode (Curtis's Mac does, its decision D19); a Mac that wants a different
+# engine per agent sets it inside the block above, with an else branch, since nothing rewrites it.
+# VA_STT_ENGINE=scribe-batch
+
+# The Whisper model, if it isn't at config.sh's path.
+# VA_WHISPER_MODEL=$HOME/models/whisper/ggml-large-v3-turbo-q8_0.bin
+
+# Where Copilot gets the one-question rule and the vocabulary line: prompt (each voice prompt) or
+# session (once, when a voice tab's session starts). Use session if prompt turns out not to work.
+# VA_COPILOT_CONTEXT=session

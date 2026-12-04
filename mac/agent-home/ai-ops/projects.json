@@ -1,0 +1,5 @@
+{
+  "description": "This Mac's repo map: each repo's id and its path, written from $HOME. The work queue's Repo column is an id here, and its Spec column the path inside that repo.",
+  "version": 1,
+  "projects": []
+}

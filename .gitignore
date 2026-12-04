@@ -1,0 +1,15 @@
+.DS_Store
+__pycache__/
+
+# Mac voice: run state, logs and test files
+mac/run/
+# Mac voice: this machine's own settings (mac/config.local.sh.example)
+mac/config.local.sh
+# Mac voice: this machine's own personas, kept off other clones (mac/README.md, "Persona")
+mac/personas/local/
+# Swift build output (mac/bin/build uses mac/build/; .build/ if built inside the package)
+mac/build/
+.build/
+
+# Agents' worktrees
+.claude/worktrees/

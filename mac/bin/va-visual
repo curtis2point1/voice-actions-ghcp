@@ -1,0 +1,119 @@
+#!/bin/zsh
+# va-visual <zmx session> <start> <transcript>: the visual summary of a Claude Code turn, or with
+# VA_AGENT=copilot a Copilot turn, its transcript being the session's events.jsonl
+# (specs/archive/mac-visual-summary.md, specs/archive/mac-tab-sidebar.md step 7), for the window
+# bin/va-visual-server serves. The Stop hook pipes it the
+# turn's last reply on stdin, detached, beside the spoken summary's call. It does nothing at all (no
+# call, no file, no log line) unless this checkout's run folder has visual/server.port and the server
+# answers /health on that port, so a Mac without the server running makes no visual calls, and the
+# hook tests' copies of mac/, whose run folders never hold that file, never reach the live server.
+# Otherwise one call (the summary model with prompts/visual.md, no persona, killed after 30 s;
+# claude -p, or copilot -p with VA_AGENT=copilot, which costs AI Credits as the summary's does) and
+# run/visual/<zmx session>.json: {start, title, markdown, result}, result written, empty (NONE),
+# failed or timeout, markdown empty but for written, so the window never shows an older turn's. The
+# title is the session's, from the transcript, as VoiceCore's sessionTitle: the last custom-title,
+# or with none the last ai-title, or empty; with Copilot, its workspace.yaml's name. The newest turn wins, as run/waiting/ in the Stop hook:
+# a file that already holds a later start is left as it is, logged as result stale. One Visual line
+# in run/hooks.log, in the hooks' format, never with the text. VA_VISUAL_TIMEOUT_S lowers the 30 s, for tests.
+# Before the call, the reply itself goes to run/visual/<zmx session>.reply.json, {start, title,
+# markdown}, markdown exactly as piped, for the window's reply page (specs/archive/mac-status-panel.md), so it
+# shows at once; the newest turn wins there too, by the same check and the same write-then-move.
+source ${0:A:h}/../config.sh
+zmodload zsh/datetime
+(( $# == 3 )) && [[ $2 == <->(|.<->) ]] || { print -u2 "usage: va-visual <zmx session> <start> <transcript, or with Copilot its events.jsonl> < reply"; exit 64 }
+session=$1 start=$2 transcript=$3
+dir=$VA_RUN/visual file=$VA_RUN/visual/$session.json
+[[ -r $dir/server.port ]] || exit 0
+port=$(<$dir/server.port)
+[[ $port == <-> ]] && curl -s -m 1 --fail -o /dev/null http://127.0.0.1:$port/health || exit 0
+
+mkdir -p $VA_RUN/tmp
+work=$(mktemp -d $VA_RUN/tmp/visual.XXXXXX) || exit 1
+trap 'rm -rf $work' EXIT
+cat > $work/reply.txt
+
+# The session's title, by sessionTitle's rule (mac/listener/Sources/VoiceCore/Navigation.swift), or with
+# Copilot by copilotTitle's: the name: line of the workspace.yaml beside its events.jsonl, unquoted.
+title=
+if [[ $VA_AGENT == copilot ]]; then
+  yaml=${transcript:h}/workspace.yaml
+  if [[ -r $yaml ]]; then
+    title=$(grep -m 1 '^name:' $yaml 2>/dev/null)
+    title=${${${title#name:}##[[:space:]]#}%%[[:space:]]#}
+    if (( ${#title} > 1 )) && [[ ${title[1]} == [\"\'] && ${title[-1]} == ${title[1]} ]]; then
+      if [[ ${title[1]} == \" ]]; then
+        title=${title[2,-2]} title=${title//\\\"/\"} title=${title//\\\\/\\}
+      else
+        title=${title[2,-2]} title=${title//\'\'/\'}
+      fi
+    fi
+  fi
+elif [[ -r $transcript ]]; then
+  title=$(grep -F -e '"custom-title"' -e '"ai-title"' $transcript 2>/dev/null | jq -Rrn '
+    reduce (inputs | fromjson? | objects) as $e ({custom: "", ai: ""};
+      if $e.type == "custom-title" and ($e.customTitle | type == "string") and $e.customTitle != "" then .custom = $e.customTitle
+      elif $e.type == "ai-title" and ($e.aiTitle | type == "string") and $e.aiTitle != "" then .ai = $e.aiTitle
+      else . end)
+    | if .custom != "" then .custom else .ai end' 2>/dev/null)
+fi
+
+# newer <file>: "newer" when that file holds a later start than this turn's. The newest turn wins.
+newer() { jq -r --argjson start $start 'if (.start | type == "number") and .start > $start then "newer" else empty end' $1 2>/dev/null }
+
+# The reply page's file, before the call.
+reply_file=$dir/$session.reply.json
+if [[ -z $(newer $reply_file) ]]; then
+  jq -n --argjson start $start --arg title "$title" --rawfile markdown $work/reply.txt \
+    '{start: $start, title: $title, markdown: $markdown}' > $reply_file.$$.tmp && mv -f $reply_file.$$.tmp $reply_file
+fi
+
+# visual_call <input file>: the model call, in the background, its output in $work/out.txt. VA_SUMMARY:
+# the hooks exit at once inside it, as inside the summary's. With Copilot, as stop.sh's copilot_call:
+# copilot -p has no system prompt, so prompts/visual.md and the reply go in one prompt, the reply
+# between <reply> tags; no tools (--available-tools=__none__, a name that doesn't exist: copilot_call
+# says why an empty list won't do), no ask_user, no custom instructions, and the summary model and
+# effort only when set.
+visual_call() {
+  if [[ $VA_AGENT == copilot ]]; then
+    VA_SUMMARY=1 copilot -p "$(<$VA_MAC/prompts/visual.md)
+
+Where these instructions say the user's message, they mean the reply between the <reply> tags below.
+
+<reply>
+$(<$1)
+</reply>" -s --no-color --no-ask-user --no-custom-instructions \
+      ${VA_SUMMARY_MODEL:+--model} ${VA_SUMMARY_MODEL:+$VA_SUMMARY_MODEL} \
+      ${VA_SUMMARY_EFFORT:+--reasoning-effort} ${VA_SUMMARY_EFFORT:+$VA_SUMMARY_EFFORT} \
+      --available-tools=__none__ < /dev/null > $work/out.txt 2> $work/err.txt &
+  else
+    VA_SUMMARY=1 claude -p --model $VA_SUMMARY_MODEL --effort $VA_SUMMARY_EFFORT --no-session-persistence --safe-mode --tools "" \
+      --system-prompt "$(<$VA_MAC/prompts/visual.md)" < $1 > $work/out.txt 2> $work/err.txt &
+  fi
+}
+t0=$EPOCHREALTIME
+visual_call $work/reply.txt
+pid=$!
+# macOS has no timeout: kill the call after the limit. Off stdout, or a caller reading it would wait out the sleep.
+{ sleep ${VA_VISUAL_TIMEOUT_S:-30}; kill $pid } >/dev/null 2>&1 &
+watchdog=$!
+wait $pid; rc=$?
+kill $watchdog 2>/dev/null
+visual_s=$(printf '%.1f' $((EPOCHREALTIME - t0)))
+markdown=$(<$work/out.txt)
+markdown=${${markdown##[[:space:]]#}%%[[:space:]]#}
+if (( rc > 128 )); then result=timeout markdown=
+elif (( rc != 0 )) || [[ -z $markdown ]]; then result=failed markdown=
+elif [[ $markdown == NONE ]]; then result=empty markdown=
+else result=written
+fi
+
+# The newest turn wins: a file with a later start is kept. Looked at just before the move, since an
+# earlier turn's call can come back after a later one's.
+if [[ -n $(newer $file) ]]; then
+  result=stale
+else
+  jq -n --argjson start $start --arg title "$title" --arg markdown "$markdown" --arg result $result \
+    '{start: $start, title: $title, markdown: $markdown, result: $result}' > $file.$$.tmp && mv -f $file.$$.tmp $file
+fi
+jq -nc --arg at "$(date +%H:%M:%S)" --arg event Visual --arg session $session --arg start $start --arg result $result \
+  --arg visual_s $visual_s --arg chars ${#markdown} '$ARGS.named' >> $VA_RUN/hooks.log

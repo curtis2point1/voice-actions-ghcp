@@ -1,0 +1,110 @@
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      {
+        "type": "command",
+        "bash": "/Users/user/dev/personal/voice-actions/mac/test/copilot-log.sh sessionStart || true",
+        "timeoutSec": 5
+      }
+    ],
+    "sessionEnd": [
+      {
+        "type": "command",
+        "bash": "/Users/user/dev/personal/voice-actions/mac/test/copilot-log.sh sessionEnd || true",
+        "timeoutSec": 5
+      }
+    ],
+    "userPromptSubmitted": [
+      {
+        "type": "command",
+        "bash": "/Users/user/dev/personal/voice-actions/mac/test/copilot-log.sh userPromptSubmitted || true",
+        "timeoutSec": 5
+      }
+    ],
+    "userPromptTransformed": [
+      {
+        "type": "command",
+        "bash": "/Users/user/dev/personal/voice-actions/mac/test/copilot-log.sh userPromptTransformed || true",
+        "timeoutSec": 5
+      }
+    ],
+    "preToolUse": [
+      {
+        "type": "command",
+        "bash": "/Users/user/dev/personal/voice-actions/mac/test/copilot-log.sh preToolUse || true",
+        "timeoutSec": 5
+      }
+    ],
+    "permissionRequest": [
+      {
+        "type": "command",
+        "bash": "/Users/user/dev/personal/voice-actions/mac/test/copilot-log.sh permissionRequest || true",
+        "timeoutSec": 5
+      }
+    ],
+    "postToolUse": [
+      {
+        "type": "command",
+        "bash": "/Users/user/dev/personal/voice-actions/mac/test/copilot-log.sh postToolUse || true",
+        "timeoutSec": 5
+      }
+    ],
+    "postToolUseFailure": [
+      {
+        "type": "command",
+        "bash": "/Users/user/dev/personal/voice-actions/mac/test/copilot-log.sh postToolUseFailure || true",
+        "timeoutSec": 5
+      }
+    ],
+    "agentStop": [
+      {
+        "type": "command",
+        "bash": "/Users/user/dev/personal/voice-actions/mac/test/copilot-log.sh agentStop || true",
+        "timeoutSec": 5
+      }
+    ],
+    "subagentStart": [
+      {
+        "type": "command",
+        "bash": "/Users/user/dev/personal/voice-actions/mac/test/copilot-log.sh subagentStart || true",
+        "timeoutSec": 5
+      }
+    ],
+    "subagentStop": [
+      {
+        "type": "command",
+        "bash": "/Users/user/dev/personal/voice-actions/mac/test/copilot-log.sh subagentStop || true",
+        "timeoutSec": 5
+      }
+    ],
+    "errorOccurred": [
+      {
+        "type": "command",
+        "bash": "/Users/user/dev/personal/voice-actions/mac/test/copilot-log.sh errorOccurred || true",
+        "timeoutSec": 5
+      }
+    ],
+    "preCompact": [
+      {
+        "type": "command",
+        "bash": "/Users/user/dev/personal/voice-actions/mac/test/copilot-log.sh preCompact || true",
+        "timeoutSec": 5
+      }
+    ],
+    "notification": [
+      {
+        "type": "command",
+        "bash": "/Users/user/dev/personal/voice-actions/mac/test/copilot-log.sh notification || true",
+        "timeoutSec": 5
+      }
+    ],
+    "preMcpToolCall": [
+      {
+        "type": "command",
+        "bash": "/Users/user/dev/personal/voice-actions/mac/test/copilot-log.sh preMcpToolCall || true",
+        "timeoutSec": 5
+      }
+    ]
+  }
+}

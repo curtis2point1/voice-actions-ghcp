@@ -1,0 +1,21 @@
+{"type":"user.message","data":{"content":"Create a file at /tmp/va-copilot-test.txt containing hello."}}
+{"type":"assistant.message","data":{"content":""}}
+{"type":"tool.execution_start"}
+{"type":"tool.execution_complete"}
+{"type":"assistant.turn_end"}
+{"type":"assistant.message","data":{"content":"Created `/tmp/va-copilot-test.txt` containing `hello`."}}
+{"type":"assistant.turn_end"}
+{"type":"user.message","data":{"content":"Delete /tmp/va-copilot-test.txt."}}
+{"type":"assistant.message","data":{"content":""}}
+{"type":"tool.execution_start"}
+{"type":"tool.execution_complete"}
+{"type":"assistant.turn_end"}
+{"type":"assistant.message","data":{"content":"The delete command was rejected, so the file was not removed."}}
+{"type":"assistant.turn_end"}
+{"type":"user.message","data":{"content":"Ask me a multiple-choice question about my favorite color."}}
+{"type":"assistant.message","data":{"content":""}}
+{"type":"tool.execution_start"}
+{"type":"tool.execution_complete"}
+{"type":"assistant.turn_end"}
+{"type":"assistant.message","data":{"content":"Your favorite color is green."}}
+{"type":"assistant.turn_end"}

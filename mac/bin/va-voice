@@ -1,0 +1,17 @@
+#!/bin/zsh
+# va-voice on|off|status: the voice switch. On, every Supacode tab is a voice tab, typed or spoken,
+# until it is turned off. Off turns all voice off: the switch and every tab's voice mark go, so no tab
+# speaks until A, Start, B or X gives one a mark again. Saved summaries (run/waiting/) are kept.
+# Run by /voice on|off|status and by Start's "voice on" and "voice off". Prints the state.
+source ${0:A:h}/../config.sh
+log() { print -r -- "$(date +%H:%M:%S) va-voice $*" >> $VA_RUN/delivery.log }
+case ${1-} in
+  on)  : > $VA_VOICE_ON; log on ;;
+  off) rm -f $VA_VOICE_ON $VA_RUN/voice/*(N); log off ;;
+  status) ;;
+  *) print -u2 "usage: va-voice on|off|status"; exit 64 ;;
+esac
+marks=($VA_RUN/voice/*(N))
+if [[ -f $VA_VOICE_ON ]]; then print "on: every Supacode tab speaks (${#marks} voice marks)"
+else print "off: ${#marks} tabs have a voice mark"
+fi

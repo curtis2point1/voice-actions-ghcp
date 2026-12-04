@@ -1,0 +1,177 @@
+#!/bin/zsh
+# va-new [--worktree <id> | --in <id>] [--prompt-file <path>] [--title <title>] [--chat [--background] | --talk]: open a Supacode tab running
+# this Mac's coordinator (VA_COORDINATOR in config.sh, default `coo`: Claude Code with the
+# coordinator's system prompt, or with VA_AGENT=copilot a Copilot CLI coordinator), and give it a
+# voice mark.
+# With no arguments (Y's path): brought to the front, with no prompt yet and an empty mark. Y opens
+# it at the recording tick, so it starts while you speak; the listener then types "/rename <the
+# take>" into it with va-send once its session is up, and the next A is its first prompt (Curtis,
+# 2026-11-14: voice always launches a coordinator). The tab opens at the root of Supacode's focused
+# worktree, or, if none is focused, of the worktree of the session that last spoke (run/last.json).
+# Not that session's folder: Claude may have moved into a subfolder.
+# The arguments are the bridge's POST /save-to-repo (specs/archive/save-to-repo.md, step 2):
+#   --worktree <id>      that worktree instead, with the tab in the background (`tab new --background`,
+#                        so the screen, focus and A's target stay put) and `--timeout 6`, since the
+#                        bridge kills va-new at 7 s, which leaves a supacode child waiting
+#   --prompt-file <path> coo's first prompt is one line naming the file ("Read <path> and follow it
+#                        as your first prompt."), never its text, so the command line holds only the
+#                        path (a pattern kill matching a phrase of the prompt killed a session,
+#                        2026-11-16; VA-84). The bridge's files stay in run/save/. That line is the
+#                        mark's text too, so the prompt hook takes the first prompt as voice's even
+#                        with the voice switch off. With Copilot the line goes as `-i <line>`, the
+#                        launcher's interactive first prompt, as ops-handoff passes it (since
+#                        2026-11-16, specs/archive/copilot-voice-parity.md, decision 11)
+#   --title <title>      the tab's title (`tab new --title=<title>`, one argument)
+# Each takes a value that isn't empty: an empty one, like an unknown argument, exits 2.
+# --chat (Start's "open chat"; takes no value): the tab runs this checkout's bin/va-chat, the Mac chat
+# (specs/archive/mac-chat.md), instead of the coordinator, in the same worktree and with the same empty
+# mark. The chat writes its own marker with the tab's ZMX_SESSION, by which A's takes find it. Its
+# title, "chat <folder name>", or "chat <folder name> 2" (3, ...) when a live chat marker has it, or
+# --title's as given, is the tab's title and goes to va-chat as VA_CHAT_TITLE, which writes it into
+# its marker (AO-51, specs/chat-enhancements.md step 1; below). No -n: the chat isn't an agent session.
+# It takes no --prompt-file, and opens no tab without the chat's build (va-chat's own check), so the
+# listener says "Couldn't open a chat." on a Mac with no Mac chat (exit 2 for both).
+# --background (only with --chat; takes no value): the chat's tab opens behind, `tab new --background`,
+# in the same worktree, so the tab in front stays put: desk chat mode's double tap with no chat running
+# (specs/desk-chat-mode.md, decision 2). No --timeout: the listener waits for the chat itself.
+# --talk (Start's "open a new talk tab"; takes no value): the tab runs the talk launcher, a fresh talk
+# tab with no context (specs/talk-mode.md, decision 1), as the coordinator's launcher runs: with Claude
+# Code claude-config's $HOME/.claude/bin/talk by its path, as the ops-talk opener runs it, so macOS's own
+# /usr/bin/talk never runs (there is no link, Curtis, 2026-11-18, 12:34), passing VA_CLAUDE_ARGS; with Copilot the alias, `talk
+# --no-ask-user` and VA_AGENT_ARGS. Its name, "talk <folder name>", or "talk <folder name> 2" (3, ...)
+# when an open tab has it, or --title's as given, is the tab's title and goes to the launcher as -n,
+# so the session is named the same (AO-47; below). In the same worktree and with the same empty mark; no
+# --prompt-file, and not with --chat (exit 2). With no launcher of ours set up (no Copilot talk alias,
+# or no ~/.claude/bin/talk), it opens no tab and exits 3.
+# --in <id> (the Start router's new tab in a named repo, specs/start-router-actions.md, settled 2): Y's
+# path, the tab in front with the same launcher, mark and output, in that worktree instead of the
+# focused one, with no --background and no --timeout (those are --worktree's, for the bridge).
+# `supacode tab new --worktree <id>` without --background brings the tab and its worktree to the
+# front. Not with --worktree, --chat or --talk (exit 2).
+# Prints "<worktree id> <tab id>".
+source ${0:A:h}/../config.sh
+
+worktree= file= title= chat= talk= inside= background= behind=
+typeset -a extra
+while (( $# )); do
+  case $1 in
+    --chat) chat=1; shift; continue ;;
+    --background) behind=1; shift; continue ;;
+    --talk) talk=1; shift; continue ;;
+    --worktree) worktree=${2-}; background=1; extra+=(--background --timeout 6) ;;
+    --in) inside=${2-} ;;
+    --prompt-file) file=${2-} ;;
+    # One argument, so a title starting with "-" isn't read as an option (Supacode takes --title=<value>).
+    --title) title=${2-} ;;
+    *) print -u2 "va-new: unknown argument $1"; exit 2 ;;
+  esac
+  [[ -n ${2-} ]] || { print -u2 "va-new: $1 needs a value"; exit 2 }
+  shift 2
+done
+if [[ -n $inside ]]; then
+  [[ -z $background ]] || { print -u2 "va-new: --in and --worktree together"; exit 2 }
+  [[ -z $chat && -z $talk ]] || { print -u2 "va-new: --in takes no --chat or --talk"; exit 2 }
+  worktree=$inside
+fi
+if [[ -n $behind ]]; then
+  [[ -n $chat ]] || { print -u2 "va-new: --background goes only with --chat"; exit 2 }
+  [[ -z $worktree ]] || { print -u2 "va-new: --background with --worktree or --in"; exit 2 }
+  extra+=(--background)
+fi
+if [[ -n $talk ]]; then
+  [[ -z $chat ]] || { print -u2 "va-new: --talk and --chat together"; exit 2 }
+  [[ -z $file ]] || { print -u2 "va-new: --talk takes no prompt file"; exit 2 }
+  # Only a launcher of ours (Curtis, 2026-11-18, 11:51; specs/talk-mode.md, decision 10): with
+  # Copilot the talk alias, by va-check's own test (config.sh's va_talk_alias_ok); with Claude Code
+  # claude-config's launcher. Otherwise no tab and exit 3, which the listener says as "Talk isn't
+  # set up.", so macOS's /usr/bin/talk never runs.
+  if [[ $VA_AGENT == copilot ]]; then
+    va_talk_probe
+    va_talk_alias_ok || { print -u2 "va-new: talk isn't set up: no talk alias running copilot --agent $VA_COPILOT_TALK_AGENT"; exit 3 }
+  elif ! [[ -f $HOME/.claude/bin/talk && -x $HOME/.claude/bin/talk ]]; then
+    print -u2 "va-new: talk isn't set up: no launcher at $HOME/.claude/bin/talk"; exit 3
+  fi
+fi
+if [[ -n $chat ]]; then
+  [[ -z $file ]] || { print -u2 "va-new: --chat takes no prompt file"; exit 2 }
+  chat_build=$VA_REPO/android/mac-chat/build/install/mac-chat/bin/mac-chat   # va-chat's $bin
+  [[ -x $chat_build ]] || { print -u2 "va-new: no Mac chat build at ${chat_build#$VA_REPO/}"; exit 2 }
+fi
+if [[ -n $file ]]; then
+  file=${file:A}
+  [[ -f $file && -r $file ]] || { print -u2 "va-new: no prompt file ($file)"; exit 2 }
+fi
+
+if [[ -z $worktree ]]; then
+  worktree=$(supacode worktree list --focused 2>/dev/null)
+  if [[ -z $worktree && -f $VA_RUN/last.json ]]; then
+    worktree=$(jq -r .worktree $VA_RUN/last.json)
+  fi
+fi
+folder=$(printf '%b' "${worktree//\%/\\x}")   # a worktree ID is the folder's path, percent-encoded
+[[ -n $worktree && -d $folder ]] || { print -u2 "va-new: no worktree or folder ($worktree, $folder)"; exit 2 }
+# A talk tab's name, built here and nowhere else (AO-47): "talk <folder name>", what claude-config's
+# talk launcher names its session from the folder it starts in, unless --title gives another, which is
+# kept as given. It goes to the launcher as -n, which both agents' launchers take first (the openers
+# ops-talk passes it so too, on either agent), and is the tab's title, so the two can't drift. When an open
+# tab's session already has the name, it gets the first free " 2", " 3", ... as ops-handoff bumps a
+# name (Curtis, 2026-11-20, 08:24), so a gap is filled first. The open names are va-tabs list's, every
+# Claude Code and Copilot tab by its session's name (supacode's tab list gives IDs, not titles); when
+# it gives none, the plain name.
+# A chat tab's title is built the same way, "chat <folder name>" (AO-51, D5), but va-tabs list never
+# sees a chat tab (it lists agent sessions only), so its open names are the titles in the chat markers
+# whose pid is alive (va-chat writes VA_CHAT_TITLE there); a stale marker's title is free again.
+free_title() {  # free_title <name> <taken...>: <name>, or its first free " 2", " 3", ... past the taken
+  local name=$1 n=2
+  shift
+  local -a taken=("$@")
+  if (( ${taken[(Ie)$name]} )); then
+    while (( ${taken[(Ie)$name $n]} )); do (( n += 1 )); done
+    name="$name $n"
+  fi
+  print -r -- $name
+}
+if [[ -n $talk && -z $title ]]; then
+  title=$(free_title "talk ${folder:t}" "${(@f)$($VA_MAC/bin/va-tabs list --json 2>/dev/null | jq -r '.[].name' 2>/dev/null)}")
+fi
+if [[ -n $chat && -z $title ]]; then
+  typeset -a taken
+  for m in $VA_RUN/chat/*.json(N); do
+    # One line, "<pid> <title>", so a title with spaces stays whole after the pid.
+    line=$(jq -r '"\(.pid // "") \(.title // "")"' $m 2>/dev/null) || continue
+    pid=${line%% *}
+    [[ $pid == <-> ]] && kill -0 $pid 2>/dev/null && taken+=("${line#* }")
+  done
+  title=$(free_title "chat ${folder:t}" $taken)
+fi
+[[ -n $title ]] && extra+=("--title=$title")
+
+# The launcher (VA_COORDINATOR, a command or an alias on the tab's interactive shell), by agent
+# (VA_AGENT): with Copilot, without its ask_user form, which a voice session can't answer; with
+# Claude, passing VA_CLAUDE_ARGS on to claude (claude-config's coo does). A talk tab's launcher gets
+# its name as -n right after that (claude-config's talk reads -n only as its first argument).
+launcher=$VA_COORDINATOR
+if [[ -n $talk ]]; then
+  if [[ $VA_AGENT == copilot ]]; then launcher=talk; else launcher=${(qq)HOME}/.claude/bin/talk; fi
+fi
+if [[ $VA_AGENT == copilot ]]; then agent="$launcher --no-ask-user"; else agent=$launcher; fi
+[[ -n $talk ]] && agent+=" -n ${(qq)title}"
+if [[ $VA_AGENT == copilot ]]; then agent+=" ${VA_AGENT_ARGS-}"; else agent+=" ${VA_CLAUDE_ARGS-}"; fi
+input="cd ${(qq)folder} && $agent"
+[[ -n $chat ]] && input="cd ${(qq)folder} && VA_CHAT_TITLE=${(qq)title} ${(qq)VA_MAC}/bin/va-chat"
+first=
+if [[ -n $file ]]; then
+  first="Read $file and follow it as your first prompt."
+  if [[ $VA_AGENT == copilot ]]; then input+=" -i ${(qq)first}"
+  else input+=" ${(qq)first}"
+  fi
+fi
+
+tab=$(uuidgen)
+session=supa-${tab:l}
+mark=$VA_RUN/voice/$session
+print -rn -- $first > $mark
+supacode tab new --worktree $worktree --id $tab $extra >/dev/null \
+  --input $input || { rm -f $mark; exit 2 }
+print -r -- "$(date +%H:%M:%S) va-new $session worktree=$worktree tab=$tab folder=$folder${chat:+ chat}${talk:+ talk}" >> $VA_RUN/delivery.log
+print -r -- "$worktree $tab"

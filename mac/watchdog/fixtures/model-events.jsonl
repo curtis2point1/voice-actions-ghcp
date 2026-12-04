@@ -1,0 +1,30 @@
+{"type":"user.message","id":"m01","parentId":null,"timestamp":"2026-11-17T18:20:00.000Z","data":{"content":"placeholder prompt","delivery":"idle"}}
+{"type":"assistant.turn_start","id":"m02","parentId":"m01","timestamp":"2026-11-17T18:20:00.010Z","data":{"turnId":"0"}}
+{"type":"model.turn_started","id":"m03","parentId":"m02","timestamp":"2026-11-17T18:20:00.020Z","data":{"content":"placeholder"}}
+{"type":"model.model_call_started","id":"m04","parentId":"m03","timestamp":"2026-11-17T18:20:00.030Z","data":{"model":"gpt-6.1-terra"}}
+{"type":"model.captured_assignment_context","id":"m05","parentId":"m04","timestamp":"2026-11-17T18:20:00.040Z","data":{"content":"placeholder"}}
+{"type":"model.model_call_success","id":"m06","parentId":"m04","timestamp":"2026-11-17T18:20:04.000Z","data":{"content":"placeholder"}}
+{"type":"model.message","id":"m07","parentId":"m06","timestamp":"2026-11-17T18:20:04.010Z","data":{"content":"placeholder reply"}}
+{"type":"model.response","id":"m08","parentId":"m06","timestamp":"2026-11-17T18:20:04.020Z","data":{"content":"placeholder reply"}}
+{"type":"session.usage_record","id":"m09","parentId":"m02","timestamp":"2026-11-17T18:20:04.030Z","data":{"usage":{"duration":4020,"model":"gpt-6.1-terra"}}}
+{"type":"assistant.message","id":"m10","parentId":"m09","timestamp":"2026-11-17T18:20:04.040Z","data":{"content":"placeholder reply","toolRequests":[]}}
+{"type":"model.turn_ended","id":"m11","parentId":"m03","timestamp":"2026-11-17T18:20:04.050Z","data":{"content":"placeholder"}}
+{"type":"model.messages_snapshot","id":"m12","parentId":"m11","timestamp":"2026-11-17T18:20:04.060Z","data":{"messages":[{"content":"placeholder"}]}}
+{"type":"assistant.turn_end","id":"m13","parentId":"m02","timestamp":"2026-11-17T18:20:04.070Z","data":{"turnId":"0"}}
+{"type":"user.message","id":"m14","parentId":null,"timestamp":"2026-11-17T18:21:00.000Z","data":{"content":"placeholder prompt","delivery":"idle"}}
+{"type":"assistant.turn_start","id":"m15","parentId":"m14","timestamp":"2026-11-17T18:21:00.010Z","data":{"turnId":"1"}}
+{"type":"model.turn_started","id":"m16","parentId":"m15","timestamp":"2026-11-17T18:21:00.020Z","data":{"content":"placeholder"}}
+{"type":"model.model_call_started","id":"m17","parentId":"m16","timestamp":"2026-11-17T18:21:00.030Z","data":{"model":"gpt-6.1-terra"}}
+{"type":"model.captured_assignment_context","id":"m18","parentId":"m17","timestamp":"2026-11-17T18:21:00.040Z","data":{"content":"placeholder"}}
+{"type":"model.message","id":"m19","parentId":"m17","timestamp":"2026-11-17T18:21:00.050Z","agentId":"sub-bg","data":{"content":"placeholder"}}
+{"type":"assistant.turn_end","id":"m20","parentId":"m15","timestamp":"2026-11-17T18:24:00.000Z","data":{"turnId":"1"}}
+{"type":"abort","id":"m21","parentId":"m20","timestamp":"2026-11-17T18:24:00.020Z","data":{"reason":"user_abort"}}
+{"type":"session.usage_checkpoint","id":"m22","parentId":"m21","timestamp":"2026-11-17T18:24:00.060Z","data":{"content":"placeholder"}}
+{"type":"user.message","id":"m23","parentId":null,"timestamp":"2026-11-17T18:24:03.000Z","data":{"content":"continue","delivery":"idle"}}
+{"type":"assistant.turn_start","id":"m24","parentId":"m23","timestamp":"2026-11-17T18:24:03.010Z","data":{"turnId":"2"}}
+{"type":"model.turn_started","id":"m25","parentId":"m24","timestamp":"2026-11-17T18:24:03.020Z","data":{"content":"placeholder"}}
+{"type":"model.model_call_started","id":"m26","parentId":"m25","timestamp":"2026-11-17T18:24:03.030Z","data":{"model":"gpt-6.1-terra"}}
+{"type":"model.model_call_success","id":"m27","parentId":"m26","timestamp":"2026-11-17T18:24:09.000Z","data":{"content":"placeholder"}}
+{"type":"session.usage_record","id":"m28","parentId":"m24","timestamp":"2026-11-17T18:24:09.010Z","data":{"usage":{"duration":6000,"model":"gpt-6.1-terra"}}}
+{"type":"model.turn_ended","id":"m29","parentId":"m25","timestamp":"2026-11-17T18:24:09.020Z","data":{"content":"placeholder"}}
+{"type":"assistant.turn_end","id":"m30","parentId":"m24","timestamp":"2026-11-17T18:24:09.030Z","data":{"turnId":"2"}}

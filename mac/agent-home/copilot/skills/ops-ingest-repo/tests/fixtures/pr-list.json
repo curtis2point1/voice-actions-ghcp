@@ -1,0 +1,22 @@
+[
+  {
+    "mergeCommit": {"oid": "{{merge12}}"},
+    "mergedAt": "2026-11-21T12:00:00Z",
+    "number": 12
+  },
+  {
+    "mergeCommit": {"oid": "{{merge13}}"},
+    "mergedAt": "2026-11-21T13:00:00Z",
+    "number": 13
+  },
+  {
+    "mergeCommit": {"oid": "{{unfetched}}"},
+    "mergedAt": "2026-11-21T14:00:00Z",
+    "number": 14
+  },
+  {
+    "mergeCommit": {"oid": "{{base}}"},
+    "mergedAt": "2026-11-19T08:00:00Z",
+    "number": 9
+  }
+]

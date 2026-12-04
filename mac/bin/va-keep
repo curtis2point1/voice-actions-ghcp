@@ -1,0 +1,27 @@
+#!/bin/zsh
+# Run the listener, and start it again 1 s after a crash: a death by SIGILL, SIGTRAP (a Swift runtime trap),
+# SIGABRT (an uncaught exception), SIGBUS or SIGSEGV (CoreAudio, 2026-11-12). A stop (SIGTERM from pkill,
+# Ctrl-C, SIGKILL) or any other exit ends the loop. Five crashes within 60 s also end it, so a listener that
+# crashes on launch can't spin. va-start runs this detached.
+source ${0:A:h}/../config.sh
+zmodload zsh/datetime
+crashes=()
+while true; do
+  $VA_MAC/bin/va-listen
+  code=$?
+  case $code in
+    132|133|134|138|139) ;;
+    *) exit $code ;;
+  esac
+  recent=()
+  for t in $crashes; do (( EPOCHSECONDS - t < 60 )) && recent+=($t); done
+  crashes=($recent $EPOCHSECONDS)
+  if (( ${#crashes} >= 5 )); then
+    print -r -- "{\"at\":\"$(strftime %H:%M:%S $EPOCHSECONDS)\",\"event\":\"gave up\",\"exit\":$code,\"crashes_60s\":${#crashes}}" >> $VA_RUN/listener.log
+    exit $code
+  fi
+  print -r -- "{\"at\":\"$(strftime %H:%M:%S $EPOCHSECONDS)\",\"event\":\"restarted\",\"exit\":$code}" >> $VA_RUN/listener.log
+  # Said, so Curtis knows the take was lost; in the background, so the restart doesn't wait for it.
+  $VA_MAC/bin/va-speak short "Listener restarted." >/dev/null 2>&1 &!
+  sleep 1
+done

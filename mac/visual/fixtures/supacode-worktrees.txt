@@ -1,0 +1,5 @@
+%2FUsers%2Falex%2Fdev%2Fgarden-app%2F
+%2FUsers%2Falex%2Fdev%2Fempty-repo%2F
+%2FUsers%2Falex%2Fdev%2FBird-log%2F
+%2FUsers%2Falex%2Fdev%2Fgarden-app%2F.claude%2Fworktrees%2Fbeds%2F
+%2FUsers%2Falex%2Fscratch%2Floose%2F

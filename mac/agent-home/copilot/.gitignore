@@ -1,0 +1,16 @@
+/*
+!/.gitignore
+!/settings.json
+!/copilot-instructions.md
+!/instructions/
+!/instructions/**
+!/agents/
+!/agents/**
+!/agent-assets/
+!/agent-assets/**
+!/skills/
+!/skills/**
+/skills/ops-voice
+!/hooks/
+!/hooks/**
+__pycache__/

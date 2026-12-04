@@ -1,0 +1,1 @@
+{"session_id":"11111111-2222-3333-4444-555555555555","cwd":"/Users/user/dev/personal/voice-actions","hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"printf hello > /tmp/va-test.txt","description":"Create the test file."}}

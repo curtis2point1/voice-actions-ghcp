@@ -1,0 +1,524 @@
+#!/bin/zsh -f
+# va-update [apply|rollback]: update this clone's Mac voice to origin/main, on a Mac whose clone only
+# pulls (specs/archive/mac-updates.md). It acts on this checkout, on ${COPILOT_HOME:-~/.copilot} and reads
+# ~/.claude/settings.json, and updates the parts of every agent installed here (decision 6): the
+# listener's build and its servers for both; for Copilot CLI the hooks file (hooks/voice.json) and the
+# agent home (va-agent-home copilot); Claude Code's hooks are only reported, since they are installed
+# with Curtis's yes by /ops-voice setup hooks (decision 17; specs/shared-claude-catalog.md, decision 7).
+# - No argument: fetch, then show what changed since the last install and what apply would do, with
+#   the entries added to mac/SETTINGS.md (settings in config.local.sh to review by hand; nothing changes
+#   them). It writes nothing but git's fetch. Exits 1 when apply would refuse.
+# - apply: the preflight (decision 12), then stop the voice, fast-forward to origin/main, build, the
+#   hooks file, the agent home, start, va-check (with VA_INSTALLING set), and the refs. A failed step,
+#   or INT, TERM or HUP during it, goes back to the last good install (decision 2). A failing va-check
+#   leaves the new install in place and the refs unmoved (decision 15).
+# - rollback: back to the last good install after an apply or a rollback that didn't finish; otherwise
+#   back to the install before it (decision 10). It needs no fetch.
+# apply and rollback run only where mac/config.local.sh has VA_PULL_ONLY=1 (the example has it), never
+# with VA_COPILOT_MODEL set, and never when HEAD has commits origin/main lacks: so never on the Mac
+# where fixes are made (decision 12).
+# The last good install is refs/va/installed (and refs/va/previous, the one before it) in the clone,
+# and in the Copilot home where the agent home is installed (decision 7). With no ref yet, the newest
+# "Install voice-actions agent home (copilot) at <rev>" commit there, else the clone's HEAD.
+# Exits 0 when done or current, 1 on a refusal or a failed step, 64 on bad usage.
+emulate -L zsh
+setopt pipe_fail extended_glob
+
+usage() { print -u2 "usage: va-update [apply|rollback]"; exit 64 }
+(( $# <= 1 )) || usage
+mode=${1-show}
+[[ $mode == (show|apply|rollback) ]] || usage
+[[ ${1-} != show ]] || usage
+
+source ${0:A:h}/../config.sh
+repo=$VA_REPO mac=$VA_MAC
+ch=${COPILOT_HOME:-$HOME/.copilot}
+src=mac/agent-home/copilot
+# Kept in step with mac/bin/va-agent-home's own lists (mac/test/va-update.sh checks they match).
+retired=(skills/fd-work skills/fd-coordinate/references/assignments.md
+  agents/fd-adversarial-reviewer.md agents/fd-docs-researcher.agent.md agents/fd-qa-runner.agent.md
+  skills/fd-coordinate/SKILL.md skills/fd-coordinate/personal-home.json
+  skills/fd-coordinate/references/continuity.md skills/fd-coordinate/references/evidence-worker.md
+  skills/fd-coordinate/references/handoffs.md skills/fd-coordinate/references/home.md
+  skills/fd-coordinate/references/queue.md skills/fd-coordinate/references/refresh.md
+  skills/fd-coordinate/references/review.md skills/fd-coordinate/references/synthesize.md
+  skills/ops-knowledge/.gitignore skills/ops-knowledge/references/contract.md
+  skills/ops-knowledge/references/edit.md skills/ops-knowledge/references/helper.md
+  skills/ops-knowledge/references/helper-read.md skills/ops-knowledge/references/helper-write.md
+  skills/ops-knowledge/references/rename.md skills/ops-knowledge/references/resolve.md
+  skills/ops-knowledge/references/write.md skills/ops-knowledge/tests/fixtures/engagement.sql
+  skills/ops-knowledge/tests/fixtures/example.ipynb skills/ops-knowledge/tests/fixtures/loader.py
+  skills/ops-knowledge/tests/fixtures/personal-update.md skills/ops-knowledge/tests/fixtures/personal.md
+  skills/ops-knowledge/tests/fixtures/repository.md)
+# The Mac's own home files, at the coordinator's ops- path and, before AO-52, its fd- path: never read
+# as the tree's, so a commit on either (the home part's repoint) is never read as a hand edit.
+kept=(skills/ops-coordinator/personal-home.json skills/fd-coordinator/personal-home.json)
+# The kept file's path before the renames (specs/shared-claude-catalog.md, decision 1b): it holds the
+# Mac's own routing until va-agent-home moves it, so a commit on it is never read as a hand edit.
+moved=(skills/fd-coordinate/personal-home.json)
+# The kept file's path before AO-52, which va-agent-home copies to the new path and leaves
+# (specs/one-instruction-set.md, decision 11).
+copied=(skills/fd-coordinator/personal-home.json)
+# The tree's old fd- paths, left in place by the install for Curtis to delete by hand (decision 11):
+# the pre-apply report says how many are still here.
+leftovers=(
+  agents/{fd-coordinator.agent.md,fd-deep-think.agent.md,fd-generalist.agent.md,fd-qa.agent.md,fd-repo-researcher.agent.md,fd-researcher.agent.md,fd-reviewer.md,fd-talk.agent.md}
+  instructions/{fd-core.instructions.md,fd-memory.instructions.md}
+  skills/fd-commit/SKILL.md
+  skills/fd-coordinator/SKILL.md skills/fd-coordinator/personal-home.json
+  skills/fd-coordinator/references/{continuity.md,evidence-worker.md,handoffs.md,home.md,queue.md,refresh.md,review.md,synthesize.md}
+  skills/fd-explain/SKILL.md
+  skills/fd-handoff/{SKILL.md,close-old-tab.sh,names.py}
+  skills/fd-knowledge/{.gitignore,SKILL.md}
+  skills/fd-knowledge/assets/fd-docs.instructions.md
+  skills/fd-knowledge/references/{add.md,contract.md,edit.md,helper-read.md,helper-write.md,helper.md,init.md,read.md,rename.md,resolve.md,write.md}
+  skills/fd-knowledge/scripts/docs.py
+  skills/fd-knowledge/tests/{README.md,test_docs.py,test_handoff.py}
+  skills/fd-knowledge/tests/fixtures/{engagement.sql,example.ipynb,loader.py,personal-update.md,personal.md,repository.md}
+  skills/fd-next-step/SKILL.md
+  skills/fd-orchestrator/{SKILL.md,spoken.jq}
+  skills/fd-session/SKILL.md
+  skills/fd-session/references/{all.md,name-lookup.md,recap.md,recent.md,single-session.md}
+  skills/fd-spec/{SKILL.md,spec-template.md}
+  skills/fd-spec/references/{checkpoint.md,create.md,design.md,execute.md,refine.md,restart.md,select-spec.md,write-spec.md}
+  skills/fd-spec/scripts/resolve-spec.py
+  skills/fd-tabs/SKILL.md skills/fd-talk/SKILL.md skills/fd-workshop/SKILL.md
+  skills/fd-write-ai-assets/SKILL.md
+  skills/fd-write-ai-assets/references/{agents.md,instruction-files.md,skills.md})
+install_prefix="Install voice-actions agent home (copilot) at "
+rollback_prefix="Roll back voice-actions agent home (copilot) to "
+update_paths=(mac shared)   # ops-voice lives under mac/ since specs/agent-names-and-home.md, step 4
+restoring_marker=$VA_RUN/update-restoring
+
+say() { print -r -- "va-update: $*" }
+die() { print -u2 -r -- "va-update: $*"; exit 1 }
+cg() { git -C $repo "$@" }
+hg() { git --literal-pathspecs -C $ch "$@" }
+short() { cg rev-parse --short $1 }
+
+# The parts installed here (decision 6).
+copilot_hooks= agent_home= claude_hooks= ch_git=
+top=$(git -C $ch rev-parse --show-toplevel 2>/dev/null)
+[[ -n $top && ${top:A} == ${ch:A} ]] && ch_git=1
+[[ -e $ch/hooks/voice.json ]] && copilot_hooks=1
+# newest_install: the newest commit in the Copilot home whose subject starts with the install prefix,
+# as "<sha> <rev>". A `Revert "Install …"` subject doesn't start with it.
+# The log is read whole first: returning from inside `git log | while` would break git's pipe, and
+# with pipe_fail that failure, at random, would hide the agent home.
+newest_install() {
+  local line subject
+  for line in ${(f)"$(hg log --format='%H%x09%s' 2>/dev/null)"}; do
+    subject=${line#*$'\t'}
+    if [[ $subject == "$install_prefix"* ]]; then
+      subject=${subject#$install_prefix}
+      print -r -- "${line%%$'\t'*} ${subject%% *}"
+      return 0
+    fi
+  done
+  return 1
+}
+[[ -n $ch_git ]] && newest_install >/dev/null && agent_home=1
+if [[ -r $HOME/.claude/settings.json ]] && (( $+commands[jq] )); then
+  [[ $(jq -r '[.hooks[]?[]?.hooks[]?.command] | .[]' $HOME/.claude/settings.json 2>/dev/null) == *$mac/hooks/* ]] && claude_hooks=1
+fi
+
+parts=()
+[[ -n $copilot_hooks ]] && parts+=("the Copilot hooks file")
+[[ -n $agent_home ]] && parts+=("the Copilot agent home")
+[[ -n $claude_hooks ]] && parts+=("the Claude Code hooks")
+say "clone $repo; Copilot home ${${ch_git:+$ch}:-$ch (not a git repo)}; installed here: ${(j:, :)parts:-the listener only}"
+
+# The last good install (decision 7): clone and Copilot home commits, from the refs or the fallback.
+last= last_ch= last_from=
+read_last() {
+  last=$(cg rev-parse -q --verify 'refs/va/installed^{commit}')
+  if [[ -n $last ]]; then
+    last_from="refs/va/installed"
+    [[ -n $agent_home ]] && last_ch=$(hg rev-parse -q --verify 'refs/va/installed^{commit}')
+  fi
+  if [[ -z $last && -n $agent_home ]]; then
+    local found=($(newest_install))
+    last=$(cg rev-parse -q --verify "$found[2]^{commit}") ||
+      die "the Copilot home's install commit names $found[2], which isn't in this clone"
+    last_ch=$found[1]
+    last_from="the Copilot home's install commit ${found[1][1,7]}"
+  fi
+  if [[ -z $last ]]; then
+    last=$(cg rev-parse HEAD) || die "no commit in $repo"
+    last_from="no record of the last install; taking the clone's commit"
+  fi
+  if [[ -n $agent_home && -z $last_ch ]]; then
+    last_ch=$(newest_install | cut -d' ' -f1)
+  fi
+}
+# seed_refs: write the last install as the refs when there are none, before anything is stopped.
+seed_refs() {
+  if ! cg rev-parse -q --verify refs/va/installed >/dev/null; then
+    cg update-ref --create-reflog -m "va-update: recorded the last install" refs/va/installed $last || die "can't write refs/va/installed"
+    say "recorded the last install: $(short $last) ($last_from)"
+  fi
+  if [[ -n $agent_home ]] && ! hg rev-parse -q --verify refs/va/installed >/dev/null; then
+    hg update-ref --create-reflog -m "va-update: recorded the last install" refs/va/installed $last_ch || die "can't write refs/va/installed in $ch"
+  fi
+}
+
+# tree_files <commit>: the agent home's files at that commit, as Copilot home paths, without the kept ones.
+tree_files() {
+  local f out=()
+  for f in ${(0)"$(cg ls-tree -r -z --name-only $1 -- $src 2>/dev/null)"}; do
+    f=${f#$src/}
+    (( ${kept[(Ie)$f]} )) || out+=($f)
+  done
+  print -rl -- $out
+}
+# home_paths <commit>...: decision 12's list, the tree's files at each commit plus the retired paths.
+home_paths() {
+  local c all=()
+  for c in "$@"; do all+=(${(f)"$(tree_files $c)"}); done
+  print -rl -- ${(u)all} $retired
+}
+
+# The preflight (decision 12). Each problem is added to $refusals; nothing is changed.
+refusals=()
+refuse() { refusals+=("$1") }
+check_clone() {
+  local branch upstream
+  branch=$(cg symbolic-ref -q --short HEAD)
+  [[ $branch == main ]] || refuse "the clone is on ${branch:-a detached HEAD}, not main: git checkout main"
+  upstream=$(cg rev-parse -q --abbrev-ref 'main@{upstream}' 2>/dev/null)
+  [[ $upstream == origin/main ]] || refuse "main doesn't track origin/main: git branch -u origin/main main"
+  [[ -z $(cg status --porcelain --untracked-files=no) ]] ||
+    refuse "the clone has changes to tracked files: this Mac only pulls; bring them to the Mac where fixes are made, then git restore them"
+  [[ ${VA_PULL_ONLY-} == 1 ]] ||
+    refuse "VA_PULL_ONLY isn't 1 in mac/config.local.sh: va-update updates only a clone that only pulls. On such a Mac, add VA_PULL_ONLY=1 there, as config.local.sh.example has it; never on the Mac where fixes are made"
+  [[ -z ${VA_COPILOT_MODEL-} ]] ||
+    refuse "VA_COPILOT_MODEL is set: this Mac installs the agent home with --model, which va-update doesn't do (VA-97)"
+}
+# check_ancestor <commit>: the clone has no commit that <commit> lacks (no fetch needed for rollback,
+# which checks against the origin/main it last fetched).
+check_ancestor() {
+  cg merge-base --is-ancestor HEAD $1 ||
+    refuse "the clone has commits that origin/main doesn't: this Mac only pulls; bring them to the Mac where fixes are made"
+}
+check_home_dirty() {  # check_home_dirty <commit>...: the agent home's paths at those commits
+  [[ -n $agent_home ]] || return 0
+  local dirty
+  dirty=$(hg status --porcelain -- ${(f)"$(home_paths "$@")"})
+  [[ -z $dirty ]] || refuse "uncommitted changes in $ch on paths the agent home installs:"$'\n'"$dirty"
+}
+check_after_fetch() {
+  check_ancestor $tip
+  [[ -n $agent_home ]] || return 0
+  local paths=(${(f)"$(home_paths $last $tip)"}) sha subject p
+  paths=(${paths:|moved})
+  hg log --format='%H%x09%s' $last_ch..HEAD -- $paths | while IFS=$'\t' read -r sha subject; do
+    [[ $subject == "$install_prefix"* || $subject == "$rollback_prefix"* ]] ||
+      refuse "$ch has a commit on a path the agent home installs since the last install: ${sha[1,7]} $subject; bring that change to the Mac where fixes are made"
+  done
+  # A path the update adds that the Copilot home already tracks with other content (VA-97 step 7).
+  for p in ${(0)"$(cg diff -z --no-renames --name-only --diff-filter=A $last $tip -- $src)"}; do
+    p=${p#$src/}
+    (( ${kept[(Ie)$p]} )) && continue
+    hg ls-files --error-unmatch -- $p >/dev/null 2>&1 || continue
+    cmp -s $ch/$p <(cg show $tip:$src/$p) ||
+      refuse "the update adds $p, which $ch already has with other content; bring that copy to the Mac where fixes are made"
+  done
+}
+
+# A go-back or rollback that didn't finish leaves its marker: only rollback finishes it.
+check_unfinished() {
+  [[ -e $restoring_marker ]] &&
+    refuse "a go-back or rollback didn't finish ($restoring_marker): run mac/bin/va-update rollback first, which finishes it"
+}
+
+fetch() {
+  # No prompt for a user name or password: a fetch that needs one fails into the message below.
+  if ! GIT_TERMINAL_PROMPT=0 cg fetch -q origin; then
+    print -u2 -r -- "va-update: git fetch failed."
+    print -u2 -r -- "  Check the network and the clone's origin, then run this again."
+    exit 1
+  fi
+  tip=$(cg rev-parse -q --verify 'refs/remotes/origin/main^{commit}') || die "no origin/main after the fetch"
+}
+
+# The report of decision 8, for <from>..<to>.
+report() {
+  local from=$1 to=$2 checks settings
+  say "installed: $(short $from) ($last_from); origin/main: $(short $to)"
+  if [[ $from == $to && $(cg rev-parse HEAD) == $from ]]; then
+    say "Nothing to update."
+    return
+  fi
+  print -r -- "Commits since the last install (${(j:, :)update_paths}):"
+  cg log --oneline $from..$to -- $update_paths | sed 's/^/  /'
+  print -r -- "Apply will: stop the voice, pull, rebuild the listener$(cg diff --quiet $from $to -- mac/listener || print ' (its sources changed)'), and start it again."
+  if [[ -n $copilot_hooks ]]; then
+    if cg diff --quiet $from $to -- mac/bin/va-hooks; then print -r -- "  The Copilot hooks file: its maker is unchanged."
+    else print -r -- "  The Copilot hooks file: rewritten (mac/bin/va-hooks changed)."; fi
+  fi
+  if [[ -n $agent_home ]]; then
+    if cg diff --quiet $from $to -- $src; then print -r -- "  The Copilot agent home: unchanged."
+    else print -r -- "  The Copilot agent home, these files:"; cg diff --stat $from $to -- $src | sed 's/^/    /'; fi
+  fi
+  if [[ -n $claude_hooks ]] && ! cg diff --quiet $from $to -- mac/hooks/settings.json; then
+    print -r -- "  The Claude Code hooks changed: update them with /ops-voice setup hooks in a Claude Code session in this clone, which shows the change to ~/.claude/settings.json and writes it after your yes:"
+    cg diff $from $to -- mac/hooks/settings.json | sed 's/^/    /'
+  fi
+  if ! cg diff --quiet $from $to -- mac/config.local.sh.example; then
+    print -r -- "Settings: mac/config.local.sh.example changed; compare it with this Mac's mac/config.local.sh:"
+    cg diff $from $to -- mac/config.local.sh.example | sed 's/^/  /'
+  fi
+  # The settings notes added since the last install: each entry is one added line starting "- ".
+  settings=$(cg diff $from $to -- mac/SETTINGS.md | sed -n 's/^+\(- .*\)/  \1/p')
+  [[ -z $settings ]] || { print -r -- "Settings to review (mac/SETTINGS.md):"; print -r -- $settings }
+  checks=$(cg diff $from $to -- mac/ACCEPTANCE.md | sed -n 's/^+- \[ \] \*\*\(C[0-9][0-9a-z]*\.[^*]*\)\*\*.*/  \1/p')
+  [[ -z $checks ]] || { print -r -- "New checks to visit (mac/ACCEPTANCE.md):"; print -r -- $checks }
+  leftover_note
+}
+# leftover_note: how many of the tree's old fd- files are still in the Copilot home (decision 11).
+leftover_note() {
+  [[ -n $agent_home ]] || return 0
+  local l n=0
+  for l in $leftovers; do [[ -e $ch/$l ]] && (( n += 1 )); done
+  (( n )) && print -r -- "Old fd- files still in $ch: $n, to delete by hand once the ops- ones work, committed there (mac/ONBOARDING.md, step 8); $mac/bin/va-agent-home copilot --check lists them."
+  return 0
+}
+
+# write_hooks <rev>: voice.json from this tree's va-hooks, moved into place whole, committed by path
+# where the Copilot home is a git repo. Sets hooks_changed.
+hooks_changed=
+write_hooks() {
+  local file=$ch/hooks/voice.json tmp=$ch/hooks/.voice.json.$$
+  $mac/bin/va-hooks copilot > $tmp || { rm -f $tmp; return 1 }
+  if cmp -s $tmp $file; then rm -f $tmp; return 0; fi
+  mv $tmp $file || return 1
+  hooks_changed=1
+  if [[ -n $ch_git ]] && ! git -C $ch check-ignore -q hooks/voice.json; then  # check-ignore takes no pathspec magic
+    hg add -- hooks/voice.json && hg commit -q -m "Install voice-actions hooks (copilot) at $(short HEAD)" -- hooks/voice.json || return 1
+  fi
+}
+
+stop_voice() {
+  $mac/bin/va-stop || return 1
+  $mac/bin/va-tts-server stop >/dev/null || return 1
+  $mac/bin/va-visual-server stop >/dev/null || return 1
+}
+
+# restore <clone commit> <Copilot home commit>: put the clone and the agent home's paths back exactly,
+# then rebuild, rewrite the hooks file, start and check. Refs are left to the caller.
+restore_files() {
+  local target=$1 target_ch=$2 from paths tracked p changed marked
+  from=$(cg rev-parse HEAD)
+  say "going back to $(short $target)"
+  # The marker names the target and the tree being left, "<clone> <Copilot home> <left>". The rollback
+  # that finishes a failed restore goes back to that target, passes the dirty check (the changes left
+  # on the agent home's paths are this restore's own), and takes the left tree's paths from it, since
+  # by then the clone is already on the target.
+  marked=(${(z)"$(cat $restoring_marker 2>/dev/null)"})
+  [[ ${marked[1]-} == $target && ${marked[2]-} == ${target_ch:--} && -n ${marked[3]-} ]] && from=$marked[3]
+  print -r -- "$target ${target_ch:--} $from" > $restoring_marker
+  cg reset -q --keep $target || return 1
+  [[ -n $agent_home ]] || { rm -f $restoring_marker; return 0 }
+  # The files of the target's tree and of the tree being left, nothing else: a path only a newer,
+  # uninstalled origin/main adds may hold the user's own file.
+  paths=(${(f)"$(home_paths $target $from)"})
+  paths=(${paths:|moved})   # the kept file's old path: below
+  tracked=(${(u)${(f)"$(hg ls-tree -r --name-only $target_ch -- $paths; hg ls-files -- $paths)"}})
+  if (( $#tracked )); then hg restore --source=$target_ch --staged --worktree -- $tracked || return 1; fi
+  # A listed path left with nothing tracked under it (a file an interrupted copy left behind) goes;
+  # a retired folder whose files the target tracks stays.
+  for p in $paths; do
+    [[ -e $ch/$p && -z $(hg ls-files -- $p) ]] && rm -rf -- $ch/$p
+  done
+  # The kept file's old path (moved), which a tree from before the renames reads. Still there, it is
+  # the Mac's own and stays. Gone, va-agent-home moved the Mac's own copy to the new path unchanged, so
+  # going back to such a tree moves it back from there, the new path removed in the same commit (that
+  # tree's va-update would read a tracked file there as one the next update adds, and refuse); with
+  # neither, the target's copy, if any.
+  local i d
+  for i in {1..$#moved}; do
+    cg cat-file -e "$target:$src/$moved[i]" 2>/dev/null || continue
+    [[ -e $ch/$moved[i] ]] && continue
+    if [[ -f $ch/$kept[i] ]]; then
+      mkdir -p $ch/${moved[i]:h} && cp $ch/$kept[i] $ch/$moved[i] && hg add -- $moved[i] || return 1
+      # --cached, then rm: an uncommitted edit to the Mac's own file (now at the old path) never stops it.
+      hg rm -q --cached --ignore-unmatch -- $kept[i] && rm -f $ch/$kept[i] || return 1
+      d=${kept[i]:h}
+      while [[ $d != . ]] && rmdir $ch/$d 2>/dev/null; do d=${d:h}; done
+    elif [[ -n $(hg ls-tree --name-only $target_ch -- $moved[i]) ]]; then
+      hg restore --source=$target_ch --staged --worktree -- $moved[i] || return 1
+    fi
+  done
+  changed=(${(0)"$(hg diff --cached --no-renames --name-only -z -- $paths $moved $kept)"})
+  if (( $#changed )); then
+    hg commit -q -m "$rollback_prefix$(short $target)" -- $changed || return 1
+  fi
+  rm -f $restoring_marker
+}
+restart_from_tree() {  # restart_from_tree <clone commit>
+  say "building"; $mac/bin/build || return 1
+  if [[ -n $copilot_hooks ]]; then say "the Copilot hooks file"; write_hooks || return 1; fi
+  say "starting"; $mac/bin/va-start || return 1
+  say "checking"; VA_INSTALLING=$1 $mac/bin/va-check
+  return 0
+}
+# finish_by_hand <clone commit>: the files are back on it, but the rebuild or the start failed; a
+# rollback would go further back, so the remaining commands are printed instead.
+finish_by_hand() {
+  local steps=("$mac/bin/build")
+  [[ -n $copilot_hooks ]] && steps+=("$mac/bin/va-hooks copilot > $ch/hooks/voice.json")
+  steps+=("$mac/bin/va-start")
+  print -u2 -r -- "va-update: the files are back on $(short $1), but the rebuild or the start failed (above). Don't run va-update rollback, which would go further back. Once the cause is fixed, finish by hand:"
+  print -u2 -rl -- "  "${^steps}
+}
+# go_back: apply's way back to the last good install, after a failed or interrupted step. PIPE is
+# ignored too, so a shell tool that stops reading can't end it halfway.
+go_back() {
+  trap '' INT TERM HUP PIPE
+  print -u2 -r -- "va-update: $1; going back to the last good install."
+  if ! restore_files $last $last_ch; then
+    print -u2 -r -- "va-update: putting the files back failed (above); run mac/bin/va-update rollback, which goes back to $(short $last)."
+  elif restart_from_tree $last; then
+    say "back on $(short $last), the last good install. Bring what failed to the Mac where fixes are made."
+  else
+    finish_by_hand $last
+  fi
+  exit 1
+}
+# restart_advice <from> <to>: which open sessions to restart, from the range and from this run.
+restart_advice() {
+  local restart=()
+  if [[ -n $hooks_changed || -n $home_changed ]] ||
+     { [[ -n $copilot_hooks ]] && ! cg diff --quiet $1 $2 -- mac/bin/va-hooks } ||
+     { [[ -n $agent_home ]] && ! cg diff --quiet $1 $2 -- $src }; then
+    restart+=("the Copilot sessions (the hooks file or the agent home changed)")
+  fi
+  if [[ -n $claude_hooks ]] && ! cg diff --quiet $1 $2 -- mac/hooks/settings.json; then
+    restart+=("the Claude Code sessions, after updating their hooks with /ops-voice setup hooks")
+  fi
+  if (( $#restart )); then say "now restart, by hand: ${(j:; :)restart}."
+  else say "no session needs a restart."; fi
+}
+
+move_refs() {  # move_refs <new clone commit> <old clone commit> <old Copilot home commit>
+  local new=$1 old=$2 old_ch=$3
+  if [[ $new != $old ]]; then
+    cg update-ref --create-reflog -m "va-update apply" refs/va/previous $old
+    cg update-ref --create-reflog -m "va-update apply" refs/va/installed $new
+  fi
+  if [[ -n $agent_home ]]; then
+    [[ $new != $old ]] && hg update-ref --create-reflog -m "va-update apply" refs/va/previous $old_ch
+    hg update-ref --create-reflog -m "va-update apply" refs/va/installed $(hg rev-parse HEAD)
+  fi
+}
+
+case $mode in
+  show)
+    check_clone
+    check_unfinished
+    read_last
+    fetch
+    check_home_dirty $last $tip
+    check_after_fetch
+    report $last $tip
+    if (( $#refusals )); then
+      print -r -- "Apply would refuse:"; print -rl -- "  "${^refusals}
+      exit 1
+    fi ;;
+
+  apply)
+    check_clone
+    check_unfinished
+    read_last
+    fetch
+    check_home_dirty $last $tip
+    check_after_fetch
+    if (( $#refusals )); then
+      print -u2 -r -- "va-update: refused, nothing changed:"; print -u2 -rl -- "  "${^refusals}
+      exit 1
+    fi
+    seed_refs
+    report $last $tip
+    home_changed=
+    trap 'go_back "interrupted"' INT TERM HUP PIPE
+    say "stopping the voice"; stop_voice || go_back "stopping the voice failed"
+    say "pulling"; cg merge -q --ff-only $tip || go_back "the pull failed"
+    new=$(cg rev-parse HEAD)
+    say "building"; $mac/bin/build || go_back "the build failed"
+    if [[ -n $copilot_hooks ]]; then say "the Copilot hooks file"; write_hooks || go_back "writing the hooks file failed"; fi
+    if [[ -n $agent_home ]]; then
+      say "the Copilot agent home"
+      before=$(hg rev-parse HEAD)
+      $mac/bin/va-agent-home copilot --target $ch || go_back "the agent home's install failed"
+      [[ $(hg rev-parse HEAD) != $before ]] && home_changed=1
+    fi
+    say "starting"; $mac/bin/va-start || go_back "starting the voice failed"
+    trap - INT TERM HUP PIPE
+    say "checking"
+    if ! VA_INSTALLING=$new $mac/bin/va-check; then
+      print -u2 -r -- "va-update: installed $(short $new), but va-check lists something missing (above). Fix it and run mac/bin/va-update apply again, or mac/bin/va-update rollback."
+      restart_advice $last $new
+      exit 1
+    fi
+    move_refs $new $last $last_ch
+    say "installed $(short $new)."
+    leftover_note
+    restart_advice $last $new ;;
+
+  rollback)
+    check_clone
+    # No fetch: the origin/main this clone last fetched, which a pull-only clone's HEAD comes from.
+    origin=$(cg rev-parse -q --verify 'refs/remotes/origin/main^{commit}')
+    if [[ -n $origin ]]; then check_ancestor $origin; else refuse "no origin/main in this clone"; fi
+    read_last
+    previous=$(cg rev-parse -q --verify 'refs/va/previous^{commit}')
+    previous_ch=
+    [[ -n $agent_home ]] && previous_ch=$(hg rev-parse -q --verify 'refs/va/previous^{commit}')
+    # A restore that didn't finish, marked with this install as its target: finish it, whatever the
+    # Copilot home looks like (its worktree can be right with the restore's commit missing).
+    unfinished=
+    marked=(${(z)"$(cat $restoring_marker 2>/dev/null)"})
+    [[ ${marked[1]-} == $last && ${marked[2]-} == ${last_ch:--} ]] && unfinished=1
+    if [[ -n $unfinished ]]; then
+      say "finishing a restore to $(short $last) that didn't finish"
+    else
+      check_home_dirty $last HEAD $previous
+    fi
+    if (( $#refusals )); then
+      print -u2 -r -- "va-update: refused, nothing changed:"; print -u2 -rl -- "  "${^refusals}
+      exit 1
+    fi
+    seed_refs
+    trap '' INT TERM HUP PIPE
+    # The Mac is on its last good install when the clone is on it and the agent home's paths in the
+    # Copilot home match it. Otherwise (an apply or a rollback that didn't finish) it goes back there,
+    # and the refs stay; so a rollback whose file step failed is finished by running it again.
+    at_installed=1
+    [[ $(cg rev-parse HEAD) == $last && -z $unfinished ]] || at_installed=
+    if [[ -n $at_installed && -n $agent_home ]]; then
+      hg diff --quiet $last_ch -- ${(f)"$(home_paths $last ${previous:-$last})"} || at_installed=
+    fi
+    if [[ -z $at_installed ]]; then
+      target=$last target_ch=$last_ch
+      say "the last apply or rollback didn't finish: back to the last good install, $(short $target)"
+    elif [[ -n $previous ]]; then
+      [[ -n $agent_home && -z $previous_ch ]] &&
+        die "the clone records an install before the last one, but $ch doesn't (its agent home came later): nothing to go back to there; nothing changed"
+      target=$previous target_ch=$previous_ch
+      say "undoing the last update: back to $(short $target), the install before it"
+      # The refs move first, so a failure below is finished by running rollback again.
+      cg update-ref -m "va-update rollback" refs/va/installed $target && cg update-ref -d refs/va/previous ||
+        die "can't move refs/va/installed; nothing changed"
+      if [[ -n $agent_home ]]; then
+        hg update-ref -m "va-update rollback" refs/va/installed $target_ch && hg update-ref -d refs/va/previous ||
+          die "can't move refs/va/installed in $ch; run mac/bin/va-update rollback again"
+      fi
+    else
+      say "nothing to roll back: $(short $last) is the last good install, and there is no install before it."
+      exit 0
+    fi
+    stop_voice && restore_files $target $target_ch ||
+      die "putting the files back failed (above); run mac/bin/va-update rollback again, which goes back to $(short $target)"
+    if ! restart_from_tree $target; then finish_by_hand $target; exit 1; fi
+    say "back on $(short $target). Restart the open sessions by hand." ;;
+esac
