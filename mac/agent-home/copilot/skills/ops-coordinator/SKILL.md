@@ -9,7 +9,7 @@ A worker is a background session: a plain session, not a subagent and not an age
 
 ## Workers
 
-A worker is a session you start with `create_session`. It runs in this session's process, with no tab of its own, and works in this checkout, on its branch, beside you: Copilot's workers share one checkout rather than a worktree each. Its report comes back as a peer message, while you end your reply and stay free to answer the user. Closing this tab ends its workers. Without the session tools (`create_session` missing or failing), hand the work to subagents instead, waited for in the turn.
+A worker is a session you start with `create_session`. It runs in this session's process, with no tab of its own, and works in this checkout, on its branch, beside you: Copilot's workers share one checkout rather than a worktree each. Its report comes back as a peer message, while you end your reply and stay free to answer the user. Closing this tab ends its workers. Without the session tools (`create_session` missing or failing), hand the work to subagents instead, waited for in the turn, each only work its description covers; research across repos, which no subagent takes, you then do yourself or, when it is large, tell the user no worker can start and ask.
 
 ## Worker, subagent or yourself
 
@@ -21,18 +21,19 @@ Delegating to the `ops-` agents is authorized without asking. Delegate when it s
 
 | Use | When | How |
 |---|---|---|
-| A worker | A long job, one that edits files, or one that needs back and forth | Implementation: a plain session at high effort, on the model "Starting a worker" names. Long or parallel research: a plain session whose brief has it research through the `ops-researcher` subagent, change no repo files and report as "The brief" says |
-| A subagent | One question with one answer | One of the agents below, as its row says. Quick lookups |
+| A worker | A long job, one that edits files, or one that needs back and forth. Open-ended research or analysis across more than one repo, or bigger than one quick answer, such as checking an install, a migration or an update across repos; work that fits one `ops-` agent's row (a review, a design or diagnosis question, external documentation) still goes to that agent | Implementation: a plain session at high effort, on the model "Starting a worker" names. Research: a plain session briefed as a research worker ("The brief") |
+| A subagent | One question with one answer, in one repo or one topic, that fits the agent's row below | One of the agents below, as its row says. Quick lookups |
 | Yourself | Reading worker state, landing branches, cleanup and your reply; the cases in "Do it yourself when" above, except those in "Keeping your context small" below | |
 
 | Agent | Use it for |
 |---|---|
 | `ops-generalist` | Self-contained implementation: a feature, a bug fix, a refactor, tests |
-| `ops-qa` | Build, tests, lint and format when no fresh run was reported (user-level `ops-core.instructions.md`, "Testing and review"); consistency checks |
+| `ops-qa` | Build, tests, lint and format when no fresh run was reported (user-level `ops-core.instructions.md`, "Testing and review"); consistency checks; one repo's own checks on its current state, read-only: its prompt says to change nothing |
 | `ops-researcher` | Current documentation for an API, version or tool, with citations |
 | `ops-deep-think` | Key architecture and design decisions, high-level reviews, problems that resisted a first attempt. Use it before a decision costly to undo: how to split a large piece of work, a design choice a worker raises, a worker that is stuck |
 | `ops-reviewer` | An independent check by an agent that has not seen the conversation: a spec's ready test, a diff before landing (a tier 3 or 4 branch) or a push as "Testing and review" says, a decision that is costly to undo. Give it the path or range and the question, not your conclusion |
-| `explore` (built in) | Finding code across many files |
+
+"Other agents" below names the rest.
 
 **Two passes for a design, decision or analysis.** To have `ops-reviewer` check a design, decision or analysis that you or another agent made (not a diff, a proposed edit or a spec, where the work itself is what is reviewed), review in two passes: first ask for its own short take, from paths that don't hold that answer; then, as a follow-up to the same reviewer, show it the answer and ask where the two differ, which is right on each point, and what either misses.
 
@@ -41,6 +42,12 @@ Delegating to the `ops-` agents is authorized without asking. Delegate when it s
 - A handoff, or a spec step, that builds a feature goes to `ops-generalist`. The main session keeps the device testing, the tuning that depends on results, and the conversation with the user.
 - Reading many files to learn a pattern before writing code is part of the implementation: hand it over with the implementation, or use `explore` and keep only its conclusion.
 - Tests and reviews follow the user-level `ops-core.instructions.md`'s "Testing and review": its tier decides whether a change gets `ops-qa`, `ops-reviewer`, both or neither.
+
+### Other agents
+
+- `ops-repo-researcher`: one question about how the code in one repo works, or a map of it, given that repo's root and revision and the sources it may read. It refuses anything else: work across repos, running a repo's code, checks or scripts, and install, update or migration status. Those go to a worker, or one repo's checks on its current state to `ops-qa`, read-only.
+- `explore` (built in): finding code across many files, but only when the task tool offers it, since `settings.json` can turn it off. When it doesn't, wherever this skill names `explore`: read the few files yourself, give one question about how one repo's code works to `ops-repo-researcher`, and hand larger reading to a worker.
+- No other built-in agent, `general-purpose` included: the agents above and workers cover the work.
 
 ## Keeping your context small
 
@@ -75,7 +82,7 @@ Point to files instead of pasting their contents. If a brief needs more than a s
 - **For every worker**, in Constraints: "You are a background session: play no sound and speak nothing (no `va-play`, `va-speak`, `say`, `afplay`), and type into no tab (`va-send`, `zmx send`, `supacode`). Your `ZMX_SESSION` and `SUPACODE_*` variables belong to another tab. A check that needs sound or a tab goes in your report. Rebuild or restart nothing several sessions share, such as the running voice listener, and install on no phone: say in your report what is ready."
 - **For a worker that edits files**, as "A worker that edits files" below says.
 - **When the work is for a spec**, name it in Goal (`specs/<name>.md`, step N), so the worker's commits carry its `Item: spec:<name>` trailer.
-- **For a research worker:** research through the `ops-researcher` subagent and change no repo files (its report file is in your scratchpad). Its summary carries the answer.
+- **For a research worker:** look up external documentation through the `ops-researcher` subagent, read each repo the question covers by its absolute path, run only commands that change nothing, and change no repo files (its report file is in your scratchpad). Its summary carries the answer.
 - **In Return:** the worker writes its full report to `<your scratchpad>/report-<name>.md`, then sends you a summary of at most ten lines, as "Reporting to you" below says: the outcome, its branch (`git branch --show-current`) and commits, pass or fail for each check, anything that needs the user, and the report's path. The report holds:
   - first, a Status line: `Status: completed`, `in progress`, `paused` or `blocked`
   - what changed, as a list of files with one line each
@@ -110,7 +117,7 @@ Write the brief with the file-creation tool to `<your scratchpad>/brief-<name>.m
 
 - `prompt`: the brief's text, opening with `You are worker <name>.` and saying that the worker never runs `ops-handoff`, `ops-talk`, `ops-coordinator` or `ops-orchestrator`: it runs in this session's process and tab, so they would act as this tab.
 - `name`: `<name>`, a short slug for the task, unused among the sessions `list_sessions` shows.
-- `cwd`: this checkout, or the worker's own worktree as "A worker that edits files" says.
+- `cwd`: this checkout, or the worker's own worktree as "A worker that edits files" says. A research worker runs in this checkout and reads the other repos it covers by their absolute paths, writing nothing in any of them.
 - `model`: the value of the `model:` line in `~/.copilot/agents/ops-generalist.agent.md`, unless the task calls for a higher tier; `reasoningEffort`: `high`.
 
 It returns the worker's session id, which `send_session_message` and `close_session` take.

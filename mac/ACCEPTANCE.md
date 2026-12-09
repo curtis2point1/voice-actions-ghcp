@@ -242,3 +242,9 @@ The Copilot checks above and `ONBOARDING.md` step 12 name these two by number.
   - [ ] A handoff from a Claude Code tab (`/ops-handoff`).
   - [ ] A handoff from a Copilot coordinator tab (`ops-handoff`).
   - [ ] A phone save-to-repo: the new background tab writes up a draft spec from the file in `mac/run/save/`.
+
+## Coordinator routing for research across repos (AO-102, 2026-12-08)
+
+A coordinator now sends research or analysis across repos, or bigger than one quick answer, to a research worker, never to a subagent. The rule is in the coordinator prompt and the `ops-coordinator` skill on both agents, and on Copilot also in the always-on instructions. `ops-repo-researcher`'s description states its one-repo limit, and the skill says what to use when `explore` is turned off. The instructions arrive with the update and are read at the next coordinator start. No test runs them through a model: `mac/bin/va-copilot-build --check` and `mac/test/agent-home.sh` cover only the build. Not a blocker unless Curtis says so; left for use.
+
+- [ ] **RW1. An install check across repos goes to a research worker.** On a Mac on local speech installed from the public clone, after the update that carries this, open a coordinator tab (`coo`) and ask it to validate the install and any migration work to the latest version across your repos. It starts a research worker session (`create_session`), not `ops-repo-researcher`, `general-purpose` or another subagent, and no subagent refuses the work. Then ask it to list each agent, subagent or worker call it made, with the agent. Doing a small check itself is also a pass.

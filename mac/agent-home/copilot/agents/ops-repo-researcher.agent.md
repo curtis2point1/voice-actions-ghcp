@@ -1,9 +1,13 @@
 ---
 name: ops-repo-researcher
 description: >-
-  Gather source-backed evidence for one substantial repository question or an
-  explicitly requested repository map. Trace implementation wiring and conditional
-  behavior; return precise citations and coverage gaps. Keep simple lookups and
+  Gather source-backed evidence for one substantial question about how the code
+  in one repository works, or an explicitly requested map of it. Trace
+  implementation wiring and conditional behavior; return precise citations and
+  coverage gaps. One repository only: the caller must supply its exact root and
+  revision and the sources it may read, or it returns the missing inputs instead.
+  It runs no project code, tests, checks or scripts, so it refuses a check across
+  repositories and install, update or migration status. Keep simple lookups and
   ordinary continuous traces with the caller. Not documentation research,
   command-based QA, or artifact review.
 model: gpt-6.1-terra
