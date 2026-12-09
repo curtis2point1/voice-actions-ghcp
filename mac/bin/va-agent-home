@@ -221,16 +221,23 @@ if [[ $agent == home ]]; then
   # fd-coordinator path, from before AO-52, has that one read as the home and never written: the next
   # Copilot install copies it to the new path (specs/one-instruction-set.md, decisions 11 and 15). It writes:
   # - QUEUE.md and projects.json, each only where the home has none, never changed once there;
-  # - the queue section, ops-queue-section.md, as a marked block in the home's CLAUDE.md: the file
-  #   made when missing; the block replaced between its marks; with no marks, the old one-line queue
-  #   bullet ("- `QUEUE.md` ...", ai-ops' before step 9's run) replaced by it, else the block appended.
-  #   Text outside the marks is never changed;
+  # - the queue section, ops-queue-section.md: for --agent claude as a marked block in the home's
+  #   CLAUDE.md: the file made when missing; the block replaced between its marks; with no marks, the
+  #   old one-line queue bullet ("- `QUEUE.md` ...", ai-ops' before step 9's run) replaced by it, else
+  #   the block appended. Text outside the marks is never changed. For --agent copilot as its own file,
+  #   .github/instructions/ops-home-queue.instructions.md, the section under an applyTo: "**"
+  #   frontmatter, owned whole and refreshed every run; a Copilot run writes and reads no CLAUDE.md
+  #   but to see whether the home was set up before AO-103, when Copilot's section was that block
+  #   too: such a home gets the file, its CLAUDE.md left alone, with a note that the block can go by
+  #   hand where Claude Code doesn't use the home (Curtis, 2026-12-09). A home both agents use gets
+  #   both, the block from Claude's run and the file from Copilot's; Copilot CLI reads CLAUDE.md too,
+  #   so its sessions there see the section twice, accepted on a shared home;
   # - for --agent copilot, the catalog's Copilot-form skills, github/skills/ in the catalog (an inert
   #   name, so nothing there loads in this repo), as .github/skills/ under their real names, refreshed
   #   every run. Claude Code has no form of them yet (decision 15), so --agent claude writes none.
   # A missing home is made (mkdir, git init); one that isn't a git repo's top, and not empty, refuses.
   # It refuses, writing nothing, when a path it would write has uncommitted changes in the home, or an
-  # owned one does (the .github/skills/ files; of CLAUDE.md only the block, HEAD's against the working
+  # owned one does (the .github/ files; of CLAUDE.md only the block, HEAD's against the working
   # copy's, so Curtis's uncommitted text outside the marks never blocks it), waits up to 5 s for a
   # held index.lock, then commits only those paths there, "Install voice-actions home (<agent>) at <rev>" (Curtis's go,
   # 2026-11-20: git is the backup, as in the Copilot home). Then the home file: written naming the home
@@ -240,7 +247,8 @@ if [[ $agent == home ]]; then
   # With no home file and no --home it writes nothing and prints the default to confirm: a script run
   # from an agent's shell can't ask (no terminal), so the session asks the user and reruns with --home.
   # --refresh is the Copilot install's call after every install (va-update apply's too): it runs only
-  # on a home already set up, whose CLAUDE.md holds the block, and otherwise only notes how to set one
+  # on a home already set up for Copilot, one holding the queue file or the old CLAUDE.md block, and
+  # otherwise only notes how to set one
   # up. So an install never writes into a home nobody chose for this, such as an older
   # home its home file still names, until `home --yes` points it at the new ai-ops (Curtis's go,
   # 2026-11-20). --check writes nothing and prints one line per thing out of date, exit 1 on any.
@@ -301,23 +309,35 @@ if [[ $agent == home ]]; then
   start_mark="$start_prefix (voice-actions writes the lines down to the end mark: change them in its mac/agent-home/ai-ops/ops-queue-section.md) -->"
   end_mark='<!-- ops-home-queue end -->'
   claude_md=$home/CLAUDE.md
+  # Copilot's queue section, its own file since AO-103, owned whole.
+  queue_file=.github/instructions/ops-home-queue.instructions.md
   marks=0
   if [[ -f $claude_md ]]; then
     starts=$(grep -c -F -- $start_prefix $claude_md) ends=$(grep -c -x -F -- $end_mark $claude_md)
     if (( starts == 1 && ends == 1 )) && (( $(grep -n -F -- $start_prefix $claude_md | cut -d: -f1) < $(grep -n -x -F -- $end_mark $claude_md | cut -d: -f1) )); then marks=1
-    elif (( starts || ends )); then die "$claude_md's queue section marks are broken (one start line, then one end line, $end_mark); fix them by hand; nothing $act"
+    # A Copilot run never writes CLAUDE.md, so broken marks there only mean no old block.
+    elif (( starts || ends )) && [[ $hagent == claude ]]; then die "$claude_md's queue section marks are broken (one start line, then one end line, $end_mark); fix them by hand; nothing $act"
     fi
   fi
-  if [[ -n $refresh ]] && (( ! marks )); then
-    note "$home's CLAUDE.md holds no queue section block, so the install didn't touch the home; to set it up: $repo/mac/bin/va-agent-home home --agent $hagent --home $home"
+  # A home set up for this agent: Claude's holds the block; Copilot's the queue file, or the block
+  # from before AO-103 (the update that brings this writes the file there).
+  setup=$marks unset_why="its CLAUDE.md holds no queue section block"
+  if [[ $hagent == copilot ]]; then
+    [[ -f $home/$queue_file ]] && setup=1
+    unset_why="it holds no $queue_file, nor the older queue section block in its CLAUDE.md"
+  fi
+  if [[ -n $refresh ]] && (( ! setup )); then
+    note "$home isn't set up as a home ($unset_why), so the install didn't touch the home; to set it up: $repo/mac/bin/va-agent-home home --agent $hagent --home $home"
     exit 0
   fi
-  # A home's first run (no block yet) names the home with --home, so a run that only follows the home
+  # A home's first run (not set up yet) names the home with --home, so a run that only follows the home
   # file never sets up a home nobody chose, such as an older home before its move (the
   # tier 4 review, lesser 7). --check still reports what it would write.
-  if [[ -z $check && -z $given ]] && (( ! marks )); then
-    die "$home isn't set up as a home yet (its CLAUDE.md holds no queue section block): to set it up, confirm it with --home $home; nothing written"
+  if [[ -z $check && -z $given ]] && (( ! setup )); then
+    die "$home isn't set up as a home yet ($unset_why): to set it up, confirm it with --home $home; nothing written"
   fi
+  # A Copilot home set up before AO-103: its CLAUDE.md block is left for Curtis to remove (below).
+  old_block=; [[ $hagent == copilot && ! -e $home/$queue_file ]] && (( marks )) && old_block=1
   # new_claude_md: the home's CLAUDE.md with the block, on stdout.
   new_claude_md() {
     local seed=$repo/$cat/ops-queue-section.md
@@ -344,20 +364,30 @@ if [[ $agent == home ]]; then
       print ""; print -r -- $start_mark; cat $seed; print -r -- $end_mark
     fi
   }
-  # The files: each home path, its source (a catalog path, or - for CLAUDE.md), and whether it is a
-  # seed, written only when missing.
+  # new_queue_file: Copilot's queue file, the section under an always-on frontmatter, on stdout.
+  new_queue_file() { print -rl -- --- 'applyTo: "**"' --- ''; cat $repo/$cat/ops-queue-section.md }
+  # The files: each home path, its source (a catalog path, or :claude for CLAUDE.md with the block,
+  # :queue for Copilot's queue file), and whether it is a seed, written only when missing.
   hpaths=(QUEUE.md projects.json) hsrcs=($cat/QUEUE.md $cat/projects.json) hseed=(1 1)
   if [[ $hagent == copilot ]]; then
     for f in ${(0)"$(sgit ls-files -z -- $cat/github)"}; do
       hpaths+=(.${f#$cat/}) hsrcs+=($f) hseed+=('')
     done
+    hpaths+=($queue_file) hsrcs+=(:queue) hseed+=('')
+  else
+    hpaths+=(CLAUDE.md) hsrcs+=(:claude) hseed+=('')
   fi
-  hpaths+=(CLAUDE.md) hsrcs+=(-) hseed+=('')
-  render_home() { if [[ $1 == - ]]; then new_claude_md; else cat $repo/$1; fi }
+  render_home() {
+    case $1 in
+      (:claude) new_claude_md ;;
+      (:queue) new_queue_file ;;
+      (*) cat $repo/$1 ;;
+    esac
+  }
   writes=() wsrcs=() lines=()
   for (( i = 1; i <= $#hpaths; i++ )); do
     p=$hpaths[i]
-    [[ $hsrcs[i] == - || -f $repo/$hsrcs[i] ]] || die "$hsrcs[i] is tracked but missing from $repo; nothing $act"
+    [[ $hsrcs[i] == :* || -f $repo/$hsrcs[i] ]] || die "$hsrcs[i] is tracked but missing from $repo; nothing $act"
     if [[ ! -e $home/$p ]]; then lines+=("missing: $p")
     elif [[ -n $hseed[i] ]]; then continue
     elif ! render_home $hsrcs[i] | cmp -s - $home/$p; then
@@ -381,7 +411,7 @@ if [[ $agent == home ]]; then
   fi
   # the_block: the lines from the start mark to the end mark of a CLAUDE.md on stdin.
   the_block() { awk -v sp=$start_prefix -v em=$end_mark 'index($0, sp) == 1 { f = 1 } f { print } f && $0 == em { exit }' }
-  if [[ -n $htop && -f $claude_md ]] && (( marks && ! ${writes[(Ie)CLAUDE.md]} )) &&
+  if [[ $hagent == claude && -n $htop && -f $claude_md ]] && (( marks && ! ${writes[(Ie)CLAUDE.md]} )) &&
       [[ "$(hgit show HEAD:CLAUDE.md 2>/dev/null | the_block)" != "$(the_block < $claude_md)" ]]; then
     block_uncommitted=1 uncommitted+=("CLAUDE.md's queue section")
   fi
@@ -434,6 +464,8 @@ if [[ $agent == home ]]; then
       -m "Written from mac/agent-home/ai-ops/ by voice-actions' mac/bin/va-agent-home home." -- $writes ||
       die "git commit failed in $home (its writes are left uncommitted there; commit or discard them, then rerun)"
     print -r -- "Installed into $home: $(hgit rev-parse --short HEAD), $#writes paths written, from voice-actions $rev"
+    [[ -n $old_block ]] &&
+      note "Copilot's queue section is now $home/$queue_file; CLAUDE.md there, left as it was, still holds the older block (between $start_prefix and $end_mark): unless Claude Code uses this home too, remove the block by hand, or CLAUDE.md with it if nothing else is in it"
   else
     print -r -- "$home already matches voice-actions' home part ($hagent) at $rev; no commit"
   fi
